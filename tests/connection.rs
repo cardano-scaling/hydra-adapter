@@ -138,3 +138,127 @@ async fn greeting_initializes_head_info() {
         })
     );
 }
+
+#[tokio::test]
+async fn greeting_initializes_utxo() {
+    let (mut connection, mut server) = connection_pair().await;
+    assert!(connection.utxo().is_none());
+
+    let expected: hydra_adapter::Utxo =
+        serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+
+    let mut greeting: serde_json::Value = serde_json::from_str(GREETING).unwrap();
+    greeting["snapshotUtxo"] = serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+
+    server
+        .send(Message::Text(greeting.to_string().into()))
+        .await
+        .unwrap();
+
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(message, Some(ServerMessage::Greetings { .. })));
+    assert_eq!(connection.utxo(), Some(&expected));
+}
+
+#[tokio::test]
+async fn greeting_retains_empty_utxo() {
+    let (mut connection, mut server) = connection_pair().await;
+
+    let mut greeting: serde_json::Value = serde_json::from_str(GREETING).unwrap();
+    greeting["snapshotUtxo"] = serde_json::json!({});
+
+    server
+        .send(Message::Text(greeting.to_string().into()))
+        .await
+        .unwrap();
+
+    next(&mut connection).await.unwrap();
+
+    let utxo = connection.utxo().expect("snapshot should be available");
+    assert!(utxo.is_empty());
+}
+
+#[tokio::test]
+async fn confirmed_snapshot_replaces_cached_utxo() {
+    let (mut connection, mut server) = connection_pair().await;
+    let head_id = "ab".repeat(28);
+    let utxo: serde_json::Value = serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+
+    let greeting = serde_json::json!({
+        "tag": "Greetings",
+        "headStatus": "Open",
+        "hydraHeadId": head_id.clone(),
+        "hydraNodeVersion": "2.5.0",
+        "snapshotUtxo": utxo,
+    });
+
+    server
+        .send(Message::Text(greeting.to_string().into()))
+        .await
+        .unwrap();
+    next(&mut connection).await.unwrap();
+    assert!(!connection.utxo().unwrap().is_empty());
+
+    let confirmed = serde_json::json!({
+        "tag": "SnapshotConfirmed",
+        "headId": head_id,
+        "snapshot": {
+            "number": 1,
+            "utxo": {},
+        },
+    });
+
+    server
+        .send(Message::Text(confirmed.to_string().into()))
+        .await
+        .unwrap();
+
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(
+        message,
+        Some(ServerMessage::SnapshotConfirmed { .. })
+    ));
+    assert!(connection.utxo().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn confirmed_snapshot_without_utxo_clears_cache() {
+    let (mut connection, mut server) = connection_pair().await;
+    let head_id = "ab".repeat(28);
+    let utxo: serde_json::Value = serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+
+    let greeting = serde_json::json!({
+        "tag": "Greetings",
+        "headStatus": "Open",
+        "hydraHeadId": head_id.clone(),
+        "hydraNodeVersion": "2.5.0",
+        "snapshotUtxo": utxo,
+    });
+
+    server
+        .send(Message::Text(greeting.to_string().into()))
+        .await
+        .unwrap();
+    next(&mut connection).await.unwrap();
+    assert!(!connection.utxo().unwrap().is_empty());
+
+    let confirmed = serde_json::json!({
+        "tag": "SnapshotConfirmed",
+        "headId": head_id,
+        "snapshot": {
+            "number": 1,
+        },
+    });
+
+    server
+        .send(Message::Text(confirmed.to_string().into()))
+        .await
+        .unwrap();
+
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(
+        message,
+        Some(ServerMessage::SnapshotConfirmed { .. })
+    ));
+    assert!(connection.utxo().is_none());
+}

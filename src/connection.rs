@@ -1,10 +1,11 @@
-use crate::{HeadInfo, HydraError, HydraSocket, ServerMessage};
+use crate::{HeadInfo, HydraError, HydraSocket, ServerMessage, Utxo};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
 pub struct HydraConnection {
     socket: HydraSocket,
     head_info: Option<HeadInfo>,
+    utxo: Option<Utxo>,
 }
 
 impl HydraConnection {
@@ -12,6 +13,7 @@ impl HydraConnection {
         Self {
             socket,
             head_info: None,
+            utxo: None,
         }
     }
 
@@ -27,12 +29,17 @@ impl HydraConnection {
                         ServerMessage::Greetings {
                             head_status,
                             hydra_head_id,
+                            snapshot_utxo,
                             ..
                         } => {
                             self.head_info = Some(HeadInfo {
                                 status: *head_status,
                                 id: *hydra_head_id,
-                            })
+                            });
+                            self.utxo = snapshot_utxo.clone();
+                        }
+                        ServerMessage::SnapshotConfirmed { snapshot, .. } => {
+                            self.utxo = snapshot.utxo.clone();
                         }
                     }
                     return Ok(Some(message));
@@ -67,5 +74,9 @@ impl HydraConnection {
 
     pub fn head_info(&self) -> Option<&HeadInfo> {
         self.head_info.as_ref()
+    }
+
+    pub fn utxo(&self) -> Option<&Utxo> {
+        self.utxo.as_ref()
     }
 }

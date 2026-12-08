@@ -13,17 +13,62 @@ pub use pallas_primitives::conway::{
 use pallas_primitives::{Bytes, PlutusScript};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::fmt;
 
 pub type Utxo = BTreeMap<TxIn, TxOut>;
 
+struct ValueDebug<'a>(&'a Value);
+
+impl fmt::Debug for ValueDebug<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut map = f.debug_map();
+
+        match self.0 {
+            Value::Coin(lovelace) => {
+                map.entry(&"lovelace", lovelace);
+            }
+            Value::Multiasset(lovelace, policies) => {
+                map.entry(&"lovelace", lovelace);
+
+                for (policy, assets) in policies {
+                    for (name, quantity) in assets {
+                        let asset = format!("{}.{}", policy, hex::encode(name.as_slice()));
+                        map.entry(&asset, &u64::from(quantity));
+                    }
+                }
+            }
+        }
+
+        map.finish()
+    }
+}
+
 /// A ledger output plus any supplemental datum supplied by the Hydra API.
 /// Inline datum and native script CBOR retain their original bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "WireTxOut")]
 pub struct TxOut {
     pub output: LedgerTxOut<'static>,
     /// Additional JSON datum data; this is not part of the ledger output itself.
     pub datum: Option<serde_json::Value>,
+}
+
+impl fmt::Debug for TxOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bytes = self.output.address.as_slice();
+        let address = match Address::from_bytes(bytes) {
+            Ok(address) => address.to_string(),
+            Err(_) => format!("invalid address: {}", hex::encode(bytes)),
+        };
+
+        f.debug_struct("TxOut")
+            .field("address", &address)
+            .field("value", &ValueDebug(&self.output.value))
+            .field("datum", &self.output.datum_option)
+            .field("reference_script", &self.output.script_ref)
+            .field("supplemental_datum", &self.datum)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]

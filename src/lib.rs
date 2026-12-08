@@ -7,8 +7,8 @@ pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 pub use client::HydraClient;
 pub use connection::HydraConnection;
 pub use types::{
-    HeadId, HeadInfo, HeadStatus, HydraConfig, HydraError, HydraSocket, ServerMessage, TxId, TxIn,
-    TxInParseError,
+    HeadId, HeadInfo, HeadStatus, HydraConfig, HydraError, HydraSocket, ServerMessage, Snapshot,
+    TxId, TxIn, TxInParseError,
 };
 
 #[cfg(test)]
@@ -67,7 +67,10 @@ mod tests {
             hydra_head_id,
             hydra_node_version,
             ..
-        } = message;
+        } = message
+        else {
+            panic!("Expected Greetings message")
+        };
 
         let expected_id =
             HeadId::try_from("794b024923644b0d4585e37faff69db2aa1ca13a3eb2e97ce5693121".to_owned())
@@ -94,7 +97,10 @@ mod tests {
             hydra_head_id,
             hydra_node_version: _,
             ..
-        } = message;
+        } = message
+        else {
+            panic!("Expected Greetings message")
+        };
 
         assert_eq!(head_status, HeadStatus::Idle);
         assert_eq!(hydra_head_id, None);

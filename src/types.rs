@@ -162,6 +162,17 @@ pub enum ServerMessage {
         hydra_node_version: String,
         snapshot_utxo: Option<Utxo>,
     },
+
+    SnapshotConfirmed {
+        head_id: HeadId,
+        snapshot: Snapshot,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Snapshot {
+    pub number: u64,
+    pub utxo: Option<Utxo>,
 }
 
 #[cfg(test)]
