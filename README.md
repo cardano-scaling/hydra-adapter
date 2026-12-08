@@ -2,18 +2,46 @@
 
 [![CI](https://github.com/cardano-scaling/hydra-adapter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cardano-scaling/hydra-adapter/actions/workflows/ci.yml)
 
-A Rust service for agents and trading applications using Hydra.
-It queries hydra-node on demand and exposes a small HTTP API for Head state,
-UTxOs, protocol parameters, and signed transaction submission. A reusable Rust
-client powers the server.
-There is no background polling or WebSocket connection in the default build.
+A Rust service connecting AI agents to Cardano Hydra. This repository owns the
+agent communication interface as well as access to Hydra data, transaction
+submission, and reporting transaction outcomes to agents.
+
+The current implementation queries hydra-node on demand and exposes an HTTP API
+for Head state, UTxOs, protocol parameters, and signed transaction submission.
+A reusable Rust client powers the server. Agent communication and waiting for
+snapshot confirmation are planned; the default build currently has no background
+polling or WebSocket connection.
 
 The first use case is agents buying API access through atomic swaps. The trading
 adapter builds the transaction; a separate signing component authorizes it.
 See the [commerce proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badbb071eb2f37990).
-This service does not construct or sign transactions, hold keys, grant API
-credentials, or administer Heads. It reports the outcome returned during
-submission; tracking pending transactions is later work.
+Transaction construction, signing and key custody, API credential issuance, and
+Head administration belong to the respective trading, signing, gateway, and
+operator components. This service currently reports the outcome returned during
+submission; observing subsequent snapshot confirmation is the next step.
+
+## Agent communication and workflow
+
+The planned agent interface will receive agent requests, expose Hydra operations,
+and return structured results that agents can use to continue a trade. Designing
+and implementing that communication layer belongs in this repository. Its
+protocol and agent framework integration have not yet been selected.
+
+The intended commerce workflow is:
+
+1. An agent requests Head information, UTxOs, and ledger parameters through this
+   service.
+2. The trading component constructs the agreed transaction, and the signing
+   component authorizes and signs it.
+3. This service submits the signed L2 transaction and reports its outcome to the
+   agent, including snapshot confirmation when observed.
+4. The gateway verifies the confirmed payment and trade conditions before granting
+   API access.
+
+Next milestones are to observe confirmation by matching the Head and transaction
+ID in `SnapshotConfirmed`, then add agent communication and demonstrate the full
+workflow. The current HTTP API provides the Hydra operations for that work;
+the complete agent-to-agent commerce workflow is not implemented yet.
 
 ## Run the server
 
@@ -41,7 +69,7 @@ fragments in that URL are rejected. Invalid configuration fails startup.
 Ctrl-C and SIGTERM stop accepting requests and let in-flight requests finish.
 Submission always checks the request's Head ID, regardless of this optional flag.
 
-## Query from a trading adapter
+## Query from an agent or trading component
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8080/health
