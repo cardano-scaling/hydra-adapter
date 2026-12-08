@@ -167,6 +167,10 @@ pub enum ServerMessage {
         head_id: HeadId,
         snapshot: Snapshot,
     },
+
+    HeadIsOpen {
+        head_id: HeadId,
+    },
 }
 
 #[derive(Debug, Deserialize)]

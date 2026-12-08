@@ -1,4 +1,4 @@
-use crate::{HeadInfo, HydraError, HydraSocket, ServerMessage, Utxo};
+use crate::{HeadInfo, HeadStatus, HydraError, HydraSocket, ServerMessage, Utxo};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -38,8 +38,18 @@ impl HydraConnection {
                             });
                             self.utxo = snapshot_utxo.clone();
                         }
-                        ServerMessage::SnapshotConfirmed { snapshot, .. } => {
-                            self.utxo = snapshot.utxo.clone();
+                        ServerMessage::SnapshotConfirmed { head_id, snapshot } => {
+                            let current_head_id = self.head_info.as_ref().and_then(|info| info.id);
+                            if current_head_id == Some(*head_id) {
+                                self.utxo = snapshot.utxo.clone();
+                            }
+                        }
+                        ServerMessage::HeadIsOpen { head_id } => {
+                            self.head_info = Some(HeadInfo {
+                                status: HeadStatus::Open,
+                                id: Some(*head_id),
+                            });
+                            self.utxo = None;
                         }
                     }
                     return Ok(Some(message));
