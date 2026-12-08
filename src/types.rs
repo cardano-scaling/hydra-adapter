@@ -171,6 +171,10 @@ pub enum ServerMessage {
     HeadIsOpen {
         head_id: HeadId,
     },
+
+    HeadIsClosed {
+        head_id: HeadId,
+    },
 }
 
 #[derive(Debug, Deserialize)]

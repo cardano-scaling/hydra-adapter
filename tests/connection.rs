@@ -355,3 +355,89 @@ async fn opening_another_head_updates_info_and_clears_utxo() {
     );
     assert!(connection.utxo().is_none());
 }
+
+async fn connection_with_cached_utxo() -> (HydraConnection, WebSocketStream<TcpStream>) {
+    let (mut connection, mut server) = connection_pair().await;
+    let utxo: serde_json::Value = serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+    let greeting = serde_json::json!({
+        "tag": "Greetings",
+        "headStatus": "Open",
+        "hydraHeadId": "ab".repeat(28),
+        "hydraNodeVersion": "2.5.0",
+        "snapshotUtxo": utxo,
+    });
+    server
+        .send(Message::Text(greeting.to_string().into()))
+        .await
+        .unwrap();
+    next(&mut connection).await.unwrap();
+    assert!(!connection.utxo().unwrap().is_empty());
+    (connection, server)
+}
+
+#[tokio::test]
+async fn closure_clears_utxo_and_later_snapshots_cannot_restore_it() {
+    let (mut connection, mut server) = connection_with_cached_utxo().await;
+    let closed = serde_json::json!({
+        "tag": "HeadIsClosed",
+        "headId": "ab".repeat(28),
+        "snapshotNumber": 1,
+        "contestationDeadline": "2026-12-08T12:00:00Z",
+    });
+    server
+        .send(Message::Text(closed.to_string().into()))
+        .await
+        .unwrap();
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(message, Some(ServerMessage::HeadIsClosed { .. })));
+    let expected = HeadInfo {
+        status: HeadStatus::Closed,
+        id: Some(hydra_adapter::HeadId::try_from("ab".repeat(28)).unwrap()),
+    };
+    assert_eq!(connection.head_info(), Some(&expected));
+    assert!(connection.utxo().is_none());
+
+    let utxo: serde_json::Value = serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+    let confirmed = serde_json::json!({
+        "tag": "SnapshotConfirmed",
+        "headId": "ab".repeat(28),
+        "snapshot": { "number": 2, "utxo": utxo },
+    });
+    server
+        .send(Message::Text(confirmed.to_string().into()))
+        .await
+        .unwrap();
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(
+        message,
+        Some(ServerMessage::SnapshotConfirmed { .. })
+    ));
+    assert_eq!(connection.head_info(), Some(&expected));
+    assert!(connection.utxo().is_none());
+}
+
+#[tokio::test]
+async fn closure_for_another_head_preserves_info_and_utxo() {
+    let (mut connection, mut server) = connection_with_cached_utxo().await;
+    let previous_utxo = connection.utxo().unwrap().clone();
+    let closed = serde_json::json!({
+        "tag": "HeadIsClosed",
+        "headId": "cd".repeat(28),
+        "snapshotNumber": 1,
+        "contestationDeadline": "2026-12-08T12:00:00Z",
+    });
+    server
+        .send(Message::Text(closed.to_string().into()))
+        .await
+        .unwrap();
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(message, Some(ServerMessage::HeadIsClosed { .. })));
+    assert_eq!(
+        connection.head_info(),
+        Some(&HeadInfo {
+            status: HeadStatus::Open,
+            id: Some(hydra_adapter::HeadId::try_from("ab".repeat(28)).unwrap()),
+        })
+    );
+    assert_eq!(connection.utxo(), Some(&previous_utxo));
+}

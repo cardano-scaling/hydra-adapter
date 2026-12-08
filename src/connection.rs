@@ -39,8 +39,11 @@ impl HydraConnection {
                             self.utxo = snapshot_utxo.clone();
                         }
                         ServerMessage::SnapshotConfirmed { head_id, snapshot } => {
-                            let current_head_id = self.head_info.as_ref().and_then(|info| info.id);
-                            if current_head_id == Some(*head_id) {
+                            let is_current_open_head =
+                                self.head_info.as_ref().is_some_and(|info| {
+                                    info.id == Some(*head_id) && info.status == HeadStatus::Open
+                                });
+                            if is_current_open_head {
                                 self.utxo = snapshot.utxo.clone();
                             }
                         }
@@ -50,6 +53,14 @@ impl HydraConnection {
                                 id: Some(*head_id),
                             });
                             self.utxo = None;
+                        }
+                        ServerMessage::HeadIsClosed { head_id } => {
+                            if let Some(info) = self.head_info.as_mut()
+                                && info.id == Some(*head_id)
+                            {
+                                info.status = HeadStatus::Closed;
+                                self.utxo = None;
+                            }
                         }
                     }
                     return Ok(Some(message));

@@ -22,7 +22,10 @@ Implemented:
 
 - HTTP/HTTPS node URL validation and conversion to a WebSocket connection.
 - A ten-second connection timeout and handling of WebSocket control messages.
-- Typed `Greetings` decoding and access to the last observed Head status and ID.
+- Typed `Greetings`, `SnapshotConfirmed`, `HeadIsOpen`, and `HeadIsClosed` events.
+- Access to the last observed Head status, ID, and cached UTxO. Opening a Head
+  clears the cache; closing the current Head sets its status to Closed and clears
+  the cache. Snapshots update it only for the current, open Head.
 - Pallas-backed fixed-size Head IDs and transaction IDs with hex formatting.
 - Typed UTxOs from `Greetings.snapshotUtxo`, including native assets, datum hashes,
   inline datum CBOR, and native/Plutus V1-V3 reference scripts.
@@ -30,14 +33,14 @@ Implemented:
 
 Planned:
 
-- Expected Head ID verification and lifecycle updates.
-- Explicit UTxO queries and updates after the initial greeting.
+- Expected Head ID verification and remaining lifecycle updates.
+- Explicit UTxO queries.
 - Ledger protocol parameter queries.
-- Signed transaction submission and confirmed snapshot tracking.
+- Signed transaction submission and transaction confirmation tracking.
 - Reconnection and recovery from interrupted observations.
 
-Only `Greetings` is currently modeled. Other JSON event tags and malformed
-JSON return `InvalidMessage`; binary messages are unsupported. Reading a
+Unmodeled JSON event tags and malformed JSON return `InvalidMessage`; binary
+messages are unsupported. Reading a
 greeting does not verify the expected Head or confirm a payment. Head information
 is updated while reading messages; it is not a live status check.
 
@@ -62,7 +65,14 @@ CBOR parser is maintained in this crate.
 
 `Greetings.snapshot_utxo` is `Option<Utxo>`: `None` means no snapshot was supplied,
 while `Some(empty_map)` means the supplied snapshot has no outputs. The snapshot
-is returned in the message; it is not maintained as a live UTxO cache.
+is returned in the message and cached by the connection. `connection.utxo()`
+borrows that cache. A matching `SnapshotConfirmed` replaces it while the Head
+is open; an omitted UTxO clears it. Events for other Heads do not change it.
+
+The cache changes only when callers read messages. Historical replay, ordering,
+and disconnection invalidation are not yet handled, so it is not a guarantee of
+current spendable outputs. A greeting can also report a snapshot for a closed
+Head; callers must check Head status before using cached outputs.
 
 Compatibility tests use outputs from the Hydra node revision used by the
 prototype. See [fixture provenance](tests/fixtures/README.md). They cover assets,
