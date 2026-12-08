@@ -1,11 +1,14 @@
 mod client;
 mod connection;
 mod types;
+mod utxo;
+pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 
 pub use client::HydraClient;
 pub use connection::HydraConnection;
 pub use types::{
     HeadId, HeadInfo, HeadStatus, HydraConfig, HydraError, HydraSocket, ServerMessage, TxId, TxIn,
+    TxInParseError,
 };
 
 #[cfg(test)]
@@ -63,6 +66,7 @@ mod tests {
             head_status,
             hydra_head_id,
             hydra_node_version,
+            ..
         } = message;
 
         let expected_id =
@@ -89,6 +93,7 @@ mod tests {
             head_status,
             hydra_head_id,
             hydra_node_version: _,
+            ..
         } = message;
 
         assert_eq!(head_status, HeadStatus::Idle);

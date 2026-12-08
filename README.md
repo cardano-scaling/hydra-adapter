@@ -23,13 +23,15 @@ Implemented:
 - HTTP/HTTPS node URL validation and conversion to a WebSocket connection.
 - A ten-second connection timeout and handling of WebSocket control messages.
 - Typed `Greetings` decoding and access to the last observed Head status and ID.
-- Validation of Head IDs as 28-byte values.
+- Pallas-backed fixed-size Head IDs and transaction IDs with hex formatting.
+- Typed UTxOs from `Greetings.snapshotUtxo`, including native assets, datum hashes,
+  inline datum CBOR, and native/Plutus V1-V3 reference scripts.
 - Unit tests and local WebSocket integration tests.
 
 Planned:
 
 - Expected Head ID verification and lifecycle updates.
-- Confirmed UTxO queries, including the greeting's `snapshotUtxo` field.
+- Explicit UTxO queries and updates after the initial greeting.
 - Ledger protocol parameter queries.
 - Signed transaction submission and confirmed snapshot tracking.
 - Reconnection and recovery from interrupted observations.
@@ -38,6 +40,33 @@ Only `Greetings` is currently modeled. Other JSON event tags and malformed
 JSON return `InvalidMessage`; binary messages are unsupported. Reading a
 greeting does not verify the expected Head or confirm a payment. Head information
 is updated while reading messages; it is not a live status check.
+
+## Cardano types and Hydra JSON
+
+The adapter reuses Pallas 1.5.2 for fixed-size hashes, address parsing, ledger
+values and outputs, and datum/script CBOR decoding. It depends on the focused
+`pallas-crypto`, `pallas-addresses`, `pallas-primitives`, and `pallas-codec` crates.
+
+Hydra's JSON is different from Pallas's derived JSON. `TxIn` handles Hydra's
+`transaction_hash#index` keys and converts to/from Pallas `TransactionInput`,
+checking the ledger's 16-bit output-index range. `TxOut.output` is a Pallas
+Conway `PostAlonzoTransactionOutput`; `TxOut.datum` preserves any supplemental
+JSON datum supplied separately by Hydra. Inline datums use `inlineDatumRaw`
+as the authoritative representation and retain those original bytes. An inline
+datum without its raw CBOR is rejected rather than silently omitted.
+
+Reference-script envelopes are checked and decoded with Pallas. This checks
+their encoding, not script execution or transaction validity. Unknown script
+versions are rejected. No manual address, hash, datum CBOR, or native-script
+CBOR parser is maintained in this crate.
+
+`Greetings.snapshot_utxo` is `Option<Utxo>`: `None` means no snapshot was supplied,
+while `Some(empty_map)` means the supplied snapshot has no outputs. The snapshot
+is returned in the message; it is not maintained as a live UTxO cache.
+
+Compatibility tests use outputs from the Hydra node revision used by the
+prototype. See [fixture provenance](tests/fixtures/README.md). They cover assets,
+datums, reference scripts, invalid encodings, and Pallas CBOR round trips.
 
 ## Development
 
@@ -48,7 +77,8 @@ nix develop
 ```
 
 The shell provides Cargo, rustc, rustfmt, Clippy, and rust-analyzer. Alternatively,
-use a Rust installation supporting edition 2024 with rustfmt and Clippy installed.
+use a Rust toolchain with rustfmt and Clippy installed. The pinned Pallas
+crates require Rust 1.88 or newer; the Nix shell supplies a compatible compiler.
 
 Run the same checks used in GitHub Actions:
 
@@ -85,8 +115,10 @@ occurs. Stop it with Ctrl+C. It currently exits when an unmodeled event arrives.
 - `src/client.rs`: configuration validation and connection setup.
 - `src/connection.rs`: WebSocket reading and observed Head information.
 - `src/types.rs`: identifiers, configuration, errors, and protocol types.
+- `src/utxo.rs`: Hydra JSON conversion into Pallas ledger outputs.
 - `src/lib.rs`: public exports and API tests.
 - `tests/connection.rs`: local WebSocket integration tests.
+- `tests/utxo.rs`: UTxO parsing and library compatibility tests.
 
 Public types are available from the crate root, such as
 `hydra_adapter::HydraClient`.
