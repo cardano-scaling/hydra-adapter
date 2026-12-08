@@ -111,7 +111,6 @@ mod tests {
         let ServerMessage::Greetings {
             head_status,
             hydra_head_id,
-            hydra_node_version: _,
             ..
         } = message
         else {

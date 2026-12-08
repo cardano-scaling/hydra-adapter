@@ -186,7 +186,12 @@ async fn maps_hydra_outcomes_and_forwards_original_transaction_once() {
         assert_eq!(post_count(&mock), index + 1);
     }
     let calls = mock.calls.lock().unwrap();
-    for pair in calls.chunks_exact(2) {
+    let (pairs, remainder) = calls.as_chunks::<2>();
+    assert!(
+        remainder.is_empty(),
+        "expected one GET/POST pair per submission"
+    );
+    for pair in pairs {
         assert_eq!(pair[0].0, "GET");
         assert_eq!(pair[0].1, "/prefix/head");
         assert_eq!(pair[1].1, "/prefix/transaction");
