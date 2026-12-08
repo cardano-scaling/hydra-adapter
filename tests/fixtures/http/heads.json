@@ -1,0 +1,32 @@
+{
+  "FanoutProgress": {
+    "tag": "FanoutProgress",
+    "contents": {
+      "headId": "abababababababababababababababababababababababababababab",
+      "readyToFanoutSent": true
+    }
+  },
+  "Closed": {
+    "tag": "Closed",
+    "contents": {
+      "headId": "abababababababababababababababababababababababababababab",
+      "readyToFanoutSent": true
+    }
+  },
+  "Idle": {
+    "tag": "Idle",
+    "contents": {}
+  },
+  "Open": {
+    "tag": "Open",
+    "contents": {
+      "headId": "abababababababababababababababababababababababababababab"
+    }
+  },
+  "Finalized": {
+    "tag": "Finalized",
+    "contents": {
+      "headId": "abababababababababababababababababababababababababababab"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-use hydra_adapter::{HydraClient, HydraConfig, HydraError};
+use hydra_adapter::{HydraConfig, HydraError, WebSocketClient};
 
 #[tokio::main]
 async fn main() -> Result<(), HydraError> {
@@ -6,7 +6,7 @@ async fn main() -> Result<(), HydraError> {
         node_url: "http://13.37.150.125:4001".to_owned(),
     };
 
-    let client = HydraClient::new(config)?;
+    let client = WebSocketClient::new(config)?;
     let mut connection = client.connect().await?;
     println!("Connected to Hydra; waiting for messages (Ctrl+C to stop).");
 

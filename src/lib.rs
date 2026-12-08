@@ -1,15 +1,31 @@
 mod client;
+#[cfg(feature = "websocket")]
 mod connection;
+mod error;
+mod information;
+pub mod server;
 mod types;
 mod utxo;
+#[cfg(feature = "websocket")]
+mod websocket;
 pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 
-pub use client::HydraClient;
+pub use client::{HttpOptions, HydraClient};
+#[cfg(feature = "websocket")]
 pub use connection::HydraConnection;
-pub use types::{
-    HeadId, HeadInfo, HeadStatus, HydraConfig, HydraError, HydraSocket, ServerMessage, Snapshot,
-    TxId, TxIn, TxInParseError,
+pub use error::QueryError;
+pub use information::{
+    AssetAmount, HeadInformation, HeadStateKind, OutputInformation, ProtocolParameters, UtxoFilter,
+    UtxoInformation,
 };
+#[cfg(feature = "websocket")]
+pub use types::HydraSocket;
+pub use types::{
+    HeadId, HeadInfo, HeadStatus, HydraConfig, HydraError, ServerMessage, Snapshot, TxId, TxIn,
+    TxInParseError,
+};
+#[cfg(feature = "websocket")]
+pub use websocket::WebSocketClient;
 
 #[cfg(test)]
 mod tests {
@@ -32,7 +48,7 @@ mod tests {
 
         let result = HydraClient::new(config);
 
-        assert!(matches!(result, Err(HydraError::InvalidUrl(_))));
+        assert!(matches!(result, Err(QueryError::Configuration(_))));
     }
 
     #[test]
@@ -45,9 +61,7 @@ mod tests {
 
         let result = HydraClient::new(config);
 
-        assert!(
-            matches!(result, Err(HydraError::UnsupportedScheme(schema)) if schema == ftp_schema)
-        );
+        assert!(matches!(result, Err(QueryError::Configuration(_))));
     }
 
     #[test]

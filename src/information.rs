@@ -1,0 +1,296 @@
+use crate::{HeadId, QueryError, Utxo, Value};
+use pallas_addresses::Address;
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum HeadStateKind {
+    Idle,
+    Open,
+    Closed,
+    FanoutProgress,
+    Finalized,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadInformation {
+    pub state: HeadStateKind,
+    pub head_id: Option<HeadId>,
+    pub ready_to_fanout: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "tag", content = "contents")]
+enum WireHead {
+    Idle(EmptyState),
+    Open(Identity),
+    Closed(ClosedState),
+    FanoutProgress(ClosedState),
+    Finalized(Identity),
+}
+#[derive(Deserialize)]
+struct EmptyState {}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    head_id: HeadId,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedState {
+    head_id: HeadId,
+    ready_to_fanout_sent: bool,
+}
+impl HeadInformation {
+    pub(crate) fn decode(json: Json) -> Result<Self, QueryError> {
+        if let Some(tag) = json.get("tag").and_then(Json::as_str)
+            && !matches!(
+                tag,
+                "Idle" | "Open" | "Closed" | "FanoutProgress" | "Finalized"
+            )
+        {
+            return Err(QueryError::UnsupportedState(tag.into()));
+        }
+        let wire: WireHead = serde_json::from_value(json).map_err(invalid)?;
+        let (state, head_id, ready_to_fanout) = match wire {
+            WireHead::Idle(_) => (HeadStateKind::Idle, None, None),
+            WireHead::Open(s) => (HeadStateKind::Open, Some(s.head_id), None),
+            WireHead::Closed(s) => (
+                HeadStateKind::Closed,
+                Some(s.head_id),
+                Some(s.ready_to_fanout_sent),
+            ),
+            WireHead::FanoutProgress(s) => (
+                HeadStateKind::FanoutProgress,
+                Some(s.head_id),
+                Some(s.ready_to_fanout_sent),
+            ),
+            WireHead::Finalized(s) => (HeadStateKind::Finalized, Some(s.head_id), None),
+        };
+        Ok(Self {
+            state,
+            head_id,
+            ready_to_fanout,
+        })
+    }
+}
+
+/// Validated filters. An asset is a 28-byte policy hash, '.', then a hex name.
+#[derive(Debug, Default)]
+pub struct UtxoFilter {
+    address: Option<Vec<u8>>,
+    asset: Option<(String, String)>,
+}
+impl UtxoFilter {
+    pub fn new(address: Option<&str>, asset: Option<&str>) -> Result<Self, QueryError> {
+        let address = address
+            .map(|text| {
+                let address: Address = text
+                    .parse()
+                    .map_err(|_| QueryError::InvalidQuery("invalid output address".into()))?;
+                if matches!(address, Address::Stake(_)) {
+                    return Err(QueryError::InvalidQuery(
+                        "reward addresses cannot hold outputs".into(),
+                    ));
+                }
+                Ok(address.to_vec())
+            })
+            .transpose()?;
+        let asset = asset
+            .map(|text| {
+                let (policy, name) = text.split_once('.').ok_or_else(|| {
+                    QueryError::InvalidQuery("asset must be policyHex.nameHex".into())
+                })?;
+                let policy = hex::decode(policy)
+                    .map_err(|_| QueryError::InvalidQuery("invalid policy hex".into()))?;
+                let name = hex::decode(name)
+                    .map_err(|_| QueryError::InvalidQuery("invalid asset-name hex".into()))?;
+                if policy.len() != 28 || name.len() > 32 {
+                    return Err(QueryError::InvalidQuery(
+                        "policy must be 28 bytes and asset name at most 32 bytes".into(),
+                    ));
+                }
+                Ok((hex::encode(policy), hex::encode(name)))
+            })
+            .transpose()?;
+        Ok(Self { address, asset })
+    }
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetAmount {
+    pub policy_id: String,
+    pub asset_name: String,
+    pub quantity: String,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputInformation {
+    pub tx_in: String,
+    pub address: String,
+    pub lovelace: String,
+    pub assets: Vec<AssetAmount>,
+    pub datum: Json,
+    pub datum_hash: Json,
+    pub inline_datum: Json,
+    pub inline_datum_cbor: Json,
+    pub inline_datum_hash: Json,
+    pub reference_script: Json,
+}
+#[derive(Debug, Serialize)]
+pub struct UtxoInformation {
+    pub utxos: Vec<OutputInformation>,
+}
+impl UtxoInformation {
+    pub(crate) fn decode(json: Json, filter: &UtxoFilter) -> Result<Self, QueryError> {
+        // Validate the entire response before filtering; malformed data is never hidden.
+        let typed: Utxo = serde_json::from_value(json.clone()).map_err(invalid)?;
+        let wire = json
+            .as_object()
+            .ok_or_else(|| QueryError::InvalidResponse("expected a UTxO map".into()))?;
+        if typed.len() != wire.len() {
+            return Err(QueryError::InvalidResponse(
+                "duplicate transaction input aliases".into(),
+            ));
+        }
+        let mut utxos = Vec::new();
+        for (key, raw) in wire {
+            let input = key
+                .as_str()
+                .try_into()
+                .map_err(|e: crate::TxInParseError| QueryError::InvalidResponse(e.to_string()))?;
+            let output = &typed[&input].output;
+            let address = Address::from_bytes(output.address.as_slice())
+                .map_err(|e| QueryError::InvalidResponse(e.to_string()))?;
+            if filter
+                .address
+                .as_ref()
+                .is_some_and(|expected| expected.as_slice() != output.address.as_slice())
+            {
+                continue;
+            }
+            let mut assets = Vec::new();
+            let lovelace = match &output.value {
+                Value::Coin(coin) => *coin,
+                Value::Multiasset(coin, policies) => {
+                    for (policy, names) in policies {
+                        for (name, quantity) in names {
+                            assets.push(AssetAmount {
+                                policy_id: policy.to_string(),
+                                asset_name: hex::encode(name.as_slice()),
+                                quantity: u64::from(quantity).to_string(),
+                            });
+                        }
+                    }
+                    *coin
+                }
+            };
+            if filter.asset.as_ref().is_some_and(|(policy, name)| {
+                !assets
+                    .iter()
+                    .any(|a| &a.policy_id == policy && &a.asset_name == name)
+            }) {
+                continue;
+            }
+            utxos.push(OutputInformation {
+                tx_in: key.clone(),
+                address: address.to_string(),
+                lovelace: lovelace.to_string(),
+                assets,
+                datum: exact_numbers(raw.get("datum").cloned().unwrap_or(Json::Null)),
+                datum_hash: raw.get("datumhash").cloned().unwrap_or(Json::Null),
+                inline_datum: exact_numbers(raw.get("inlineDatum").cloned().unwrap_or(Json::Null)),
+                inline_datum_cbor: raw.get("inlineDatumRaw").cloned().unwrap_or(Json::Null),
+                inline_datum_hash: raw.get("inlineDatumhash").cloned().unwrap_or(Json::Null),
+                reference_script: raw.get("referenceScript").cloned().unwrap_or(Json::Null),
+            });
+        }
+        Ok(Self { utxos })
+    }
+}
+
+/// The full parameter object, with every JSON number represented as a string.
+#[derive(Debug, Serialize)]
+pub struct ProtocolParameters {
+    pub parameters: Json,
+}
+impl ProtocolParameters {
+    pub(crate) fn decode(json: Json) -> Result<Self, QueryError> {
+        let object = json.as_object().ok_or_else(|| {
+            QueryError::InvalidResponse("expected protocol parameter object".into())
+        })?;
+        for key in [
+            "txFeePerByte",
+            "txFeeFixed",
+            "maxTxSize",
+            "utxoCostPerByte",
+            "maxValueSize",
+            "collateralPercentage",
+            "maxCollateralInputs",
+        ] {
+            if object.get(key).is_none_or(|v| v.as_u64().is_none()) {
+                return Err(QueryError::InvalidResponse(format!(
+                    "missing/invalid {key}"
+                )));
+            }
+        }
+        for (key, fields) in [
+            ("protocolVersion", &["major", "minor"][..]),
+            ("maxTxExecutionUnits", &["memory", "steps"][..]),
+        ] {
+            for field in fields {
+                if json
+                    .get(key)
+                    .and_then(|x| x.get(field))
+                    .is_none_or(|v| v.as_u64().is_none())
+                {
+                    return Err(QueryError::InvalidResponse(format!(
+                        "missing/invalid {key}.{field}"
+                    )));
+                }
+            }
+        }
+        for field in ["priceMemory", "priceSteps"] {
+            if !json
+                .get("executionUnitPrices")
+                .and_then(|x| x.get(field))
+                .is_some_and(|value| value.is_number() && !value.to_string().starts_with('-'))
+            {
+                return Err(QueryError::InvalidResponse(format!(
+                    "missing/invalid executionUnitPrices.{field}"
+                )));
+            }
+        }
+        let models = json
+            .get("costModels")
+            .and_then(Json::as_object)
+            .ok_or_else(|| QueryError::InvalidResponse("missing costModels".into()))?;
+        if models.is_empty()
+            || models.values().any(|v| {
+                v.as_array()
+                    .is_none_or(|a| a.is_empty() || a.iter().any(|x| x.as_i64().is_none()))
+            })
+        {
+            return Err(QueryError::InvalidResponse("invalid cost models".into()));
+        }
+        Ok(Self {
+            parameters: exact_numbers(json),
+        })
+    }
+}
+fn invalid(error: serde_json::Error) -> QueryError {
+    QueryError::InvalidResponse(error.to_string())
+}
+fn exact_numbers(json: Json) -> Json {
+    match json {
+        Json::Number(n) => Json::String(n.to_string()),
+        Json::Array(items) => Json::Array(items.into_iter().map(exact_numbers).collect()),
+        Json::Object(items) => Json::Object(
+            items
+                .into_iter()
+                .map(|(k, v)| (k, exact_numbers(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}

@@ -1,6 +1,9 @@
+#![cfg(feature = "websocket")]
+
 use futures_util::{SinkExt, StreamExt};
 use hydra_adapter::{
-    HeadInfo, HeadStatus, HydraClient, HydraConfig, HydraConnection, HydraError, ServerMessage,
+    HeadInfo, HeadStatus, HydraConfig, HydraConnection, HydraError, ServerMessage,
+    WebSocketClient as HydraClient,
 };
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};

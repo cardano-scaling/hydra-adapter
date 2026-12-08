@@ -1,50 +1,148 @@
-use crate::{HydraConfig, HydraConnection, HydraError};
+use crate::{
+    HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, UtxoFilter,
+    UtxoInformation,
+};
+use serde_json::Value;
 use std::time::Duration;
-use tokio::time::timeout;
-use tokio_tungstenite::connect_async;
 use url::Url;
 
-pub struct HydraClient {
-    config: HydraConfig,
+#[derive(Clone, Debug)]
+pub struct HttpOptions {
+    pub timeout: Duration,
+    pub expected_head_id: Option<HeadId>,
+    pub max_response_bytes: usize,
 }
-
-impl HydraClient {
-    pub fn new(config: HydraConfig) -> Result<Self, HydraError> {
-        match Url::parse(&config.node_url) {
-            Ok(url) => {
-                let valid_schemes = ["http", "https"];
-                if !valid_schemes.contains(&url.scheme()) {
-                    return Err(HydraError::UnsupportedScheme(url.scheme().to_owned()));
-                }
-
-                Ok(HydraClient {
-                    config: HydraConfig {
-                        node_url: url.to_string(),
-                    },
-                })
-            }
-
-            Err(err) => Err(HydraError::InvalidUrl(err)),
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+            expected_head_id: None,
+            max_response_bytes: 32 * 1024 * 1024,
         }
     }
+}
 
-    pub async fn connect(&self) -> Result<HydraConnection, HydraError> {
-        let mut url = Url::parse(&self.config.node_url).map_err(HydraError::InvalidUrl)?;
-        let scheme = match url.scheme() {
-            "http" => "ws",
-            "https" => "wss",
-            other => return Err(HydraError::UnsupportedScheme(other.to_owned())),
-        };
+/// Stateless queries to one configured Hydra node. Clones share the HTTP pool.
+#[derive(Clone)]
+pub struct HydraClient {
+    base_url: Url,
+    http: reqwest::Client,
+    options: HttpOptions,
+}
+impl HydraClient {
+    pub fn new(config: HydraConfig) -> Result<Self, QueryError> {
+        Self::with_options(config, HttpOptions::default())
+    }
 
-        url.set_scheme(scheme)
-            .map_err(|_| HydraError::UnsupportedScheme(scheme.to_owned()))?;
-
-        let connection_result = timeout(Duration::from_secs(10), connect_async(url.as_str())).await;
-
-        match connection_result {
-            Ok(Ok((socket, _))) => Ok(HydraConnection::new(socket)),
-            Ok(Err(err)) => Err(HydraError::Websocket(err.to_string())),
-            Err(_) => Err(HydraError::ConnectionTimeout),
+    pub fn with_options(config: HydraConfig, options: HttpOptions) -> Result<Self, QueryError> {
+        let mut url = Url::parse(&config.node_url).map_err(|_| {
+            QueryError::Configuration("node URL must be an absolute HTTP(S) URL".into())
+        })?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(QueryError::Configuration(
+                "node URL must use HTTP(S), with no credentials, query or fragment".into(),
+            ));
         }
+        if options.timeout.is_zero() || options.max_response_bytes == 0 {
+            return Err(QueryError::Configuration(
+                "timeout and response byte limit must be positive".into(),
+            ));
+        }
+        // Treat a supplied path as a reverse-proxy prefix, with or without '/'.
+        if !url.path().ends_with('/') {
+            url.set_path(&format!("{}/", url.path()));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(options.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(|_| QueryError::Configuration("could not initialize HTTP client".into()))?;
+        Ok(Self {
+            base_url: url,
+            http,
+            options,
+        })
+    }
+
+    async fn get(&self, path: &str) -> Result<Value, QueryError> {
+        let url = self
+            .base_url
+            .join(path)
+            .map_err(|_| QueryError::Configuration("invalid endpoint path".into()))?;
+        let mut response = self
+            .http
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(transport_error)?;
+        if !response.status().is_success() {
+            return Err(
+                if path == "snapshot/utxo" && response.status().as_u16() == 404 {
+                    QueryError::SnapshotUnavailable
+                } else {
+                    QueryError::UpstreamStatus(response.status().as_u16())
+                },
+            );
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > self.options.max_response_bytes as u64)
+        {
+            return Err(QueryError::ResponseTooLarge);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if chunk.len() > self.options.max_response_bytes.saturating_sub(body.len()) {
+                return Err(QueryError::ResponseTooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|e| QueryError::InvalidResponse(e.to_string()))
+    }
+
+    pub async fn head(&self) -> Result<HeadInformation, QueryError> {
+        let head = HeadInformation::decode(self.get("head").await?)?;
+        if let Some(expected) = self.options.expected_head_id
+            && head.head_id != Some(expected)
+        {
+            return Err(QueryError::HeadMismatch {
+                expected: expected.to_string(),
+                actual: head.head_id.map(|id| id.to_string()),
+            });
+        }
+        Ok(head)
+    }
+
+    async fn check_expected_head(&self) -> Result<(), QueryError> {
+        if self.options.expected_head_id.is_some() {
+            self.head().await?;
+        }
+        Ok(())
+    }
+
+    /// An expected-Head preflight is a separate observation, not an atomic binding.
+    pub async fn utxos(&self, filter: &UtxoFilter) -> Result<UtxoInformation, QueryError> {
+        self.check_expected_head().await?;
+        UtxoInformation::decode(self.get("snapshot/utxo").await?, filter)
+    }
+
+    pub async fn protocol_parameters(&self) -> Result<ProtocolParameters, QueryError> {
+        self.check_expected_head().await?;
+        ProtocolParameters::decode(self.get("protocol-parameters").await?)
+    }
+}
+fn transport_error(error: reqwest::Error) -> QueryError {
+    if error.is_timeout() {
+        QueryError::Timeout
+    } else {
+        QueryError::Unavailable
     }
 }

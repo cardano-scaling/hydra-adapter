@@ -1,9 +1,11 @@
 use crate::Utxo;
 use pallas_crypto::hash::Hash;
+#[cfg(feature = "websocket")]
 use tokio::net::TcpStream;
 
 use serde::Deserialize;
 use std::fmt;
+#[cfg(feature = "websocket")]
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 pub struct HydraConfig {
@@ -29,9 +31,10 @@ pub enum HeadStatus {
     FanningOut,
 }
 
+#[cfg(feature = "websocket")]
 pub type HydraSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
 #[serde(transparent)]
 pub struct HeadId(Hash<28>);
 

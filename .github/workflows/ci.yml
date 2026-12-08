@@ -34,3 +34,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --locked
+      - name: Check optional WebSocket feature
+        run: |
+          cargo clippy --all-targets --all-features --locked -- -D warnings
+          cargo test --all-features --locked
