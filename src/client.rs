@@ -22,7 +22,7 @@ impl Default for HttpOptions {
     }
 }
 
-/// Stateless queries to one configured Hydra node. Clones share the HTTP pool.
+/// Queries and submission to one Hydra node. Clones share the HTTP pool.
 #[derive(Clone)]
 pub struct HydraClient {
     base_url: Url,
@@ -71,12 +71,29 @@ impl HydraClient {
         })
     }
 
+    async fn response_json(&self, mut response: reqwest::Response) -> Result<Value, QueryError> {
+        if response
+            .content_length()
+            .is_some_and(|n| n > self.options.max_response_bytes as u64)
+        {
+            return Err(QueryError::ResponseTooLarge);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if chunk.len() > self.options.max_response_bytes.saturating_sub(body.len()) {
+                return Err(QueryError::ResponseTooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|e| QueryError::InvalidResponse(e.to_string()))
+    }
+
     async fn get(&self, path: &str) -> Result<Value, QueryError> {
         let url = self
             .base_url
             .join(path)
             .map_err(|_| QueryError::Configuration("invalid endpoint path".into()))?;
-        let mut response = self
+        let response = self
             .http
             .get(url)
             .header("Accept", "application/json")
@@ -92,20 +109,7 @@ impl HydraClient {
                 },
             );
         }
-        if response
-            .content_length()
-            .is_some_and(|n| n > self.options.max_response_bytes as u64)
-        {
-            return Err(QueryError::ResponseTooLarge);
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-            if chunk.len() > self.options.max_response_bytes.saturating_sub(body.len()) {
-                return Err(QueryError::ResponseTooLarge);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&body).map_err(|e| QueryError::InvalidResponse(e.to_string()))
+        self.response_json(response).await
     }
 
     pub async fn head(&self) -> Result<HeadInformation, QueryError> {
@@ -137,6 +141,67 @@ impl HydraClient {
     pub async fn protocol_parameters(&self) -> Result<ProtocolParameters, QueryError> {
         self.check_expected_head().await?;
         ProtocolParameters::decode(self.get("protocol-parameters").await?)
+    }
+    /// Submit once after a non-atomic Head preflight. Unknown outcomes must not be
+    /// interpreted as rejection or automatically retried.
+    pub async fn submit_transaction(
+        &self,
+        request: &crate::SubmissionRequest,
+    ) -> Result<crate::SubmissionOutcome, QueryError> {
+        use crate::{HeadStateKind, SubmissionOutcome, SubmissionUncertainty};
+        let tx_id = request.transaction_id()?;
+        let head = self.head().await?;
+        if head.head_id != Some(request.head_id) {
+            return Err(QueryError::HeadMismatch {
+                expected: request.head_id.to_string(),
+                actual: head.head_id.map(|id| id.to_string()),
+            });
+        }
+        if head.state != HeadStateKind::Open {
+            return Err(QueryError::HeadNotOpen(format!("{:?}", head.state)));
+        }
+        let url = self
+            .base_url
+            .join("transaction")
+            .map_err(|_| QueryError::Configuration("invalid endpoint path".into()))?;
+        let response = self.http.post(url).header("Accept", "application/json")
+            .json(&serde_json::json!({"type":"Tx ConwayEra", "description":"", "cborHex":request.cbor_hex}))
+            .send().await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                return Ok(SubmissionOutcome::Unknown {
+                    head_id: request.head_id,
+                    tx_id,
+                    reason: if error.is_timeout() {
+                        SubmissionUncertainty::Timeout
+                    } else {
+                        SubmissionUncertainty::Transport
+                    },
+                    upstream_status: None,
+                });
+            }
+        };
+        let status = response.status().as_u16();
+        match self.response_json(response).await {
+            Ok(json) => Ok(SubmissionOutcome::decode(
+                status,
+                json,
+                request.head_id,
+                tx_id,
+            )),
+            Err(error) => Ok(SubmissionOutcome::Unknown {
+                head_id: request.head_id,
+                tx_id,
+                upstream_status: Some(status),
+                reason: match error {
+                    QueryError::Timeout => SubmissionUncertainty::Timeout,
+                    QueryError::Unavailable => SubmissionUncertainty::Transport,
+                    QueryError::ResponseTooLarge => SubmissionUncertainty::ResponseTooLarge,
+                    _ => SubmissionUncertainty::InvalidResponse,
+                },
+            }),
+        }
     }
 }
 fn transport_error(error: reqwest::Error) -> QueryError {

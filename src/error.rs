@@ -1,10 +1,12 @@
 use std::fmt;
 
-/// Failures from information queries. Upstream bodies and URLs are not exposed.
+/// Query and submission preflight failures. Upstream bodies and URLs are hidden.
 #[derive(Debug)]
 pub enum QueryError {
     Configuration(String),
     InvalidQuery(String),
+    InvalidTransaction(String),
+    HeadNotOpen(String),
     Timeout,
     Unavailable,
     UpstreamStatus(u16),
@@ -23,6 +25,8 @@ impl QueryError {
         match self {
             Self::Configuration(_) => "invalid_configuration",
             Self::InvalidQuery(_) => "invalid_query",
+            Self::InvalidTransaction(_) => "invalid_transaction",
+            Self::HeadNotOpen(_) => "head_not_open",
             Self::Timeout => "upstream_timeout",
             Self::Unavailable => "upstream_unavailable",
             Self::UpstreamStatus(_) => "upstream_error",
@@ -38,7 +42,10 @@ impl QueryError {
 impl fmt::Display for QueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Configuration(s) | Self::InvalidQuery(s) => f.write_str(s),
+            Self::Configuration(s) | Self::InvalidQuery(s) | Self::InvalidTransaction(s) => {
+                f.write_str(s)
+            }
+            Self::HeadNotOpen(_) => f.write_str("the intended Head is not open"),
             Self::Timeout => f.write_str("Hydra request timed out"),
             Self::Unavailable => f.write_str("Hydra is unavailable"),
             Self::UpstreamStatus(status) => write!(f, "Hydra returned HTTP {status}"),

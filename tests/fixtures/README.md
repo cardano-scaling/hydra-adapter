@@ -29,3 +29,12 @@ The existing UTxO fixture is reused by the HTTP tests. No test depends on a live
 Hydra node. Read-only development observations of `/head` and
 `/protocol-parameters` on December 8 confirmed the upstream response shapes;
 those live responses are not included here.
+
+## Submission fixture
+
+`http/transaction.json` contains the first confirmed transaction from
+`hydra-node/golden/ServerOutput/SnapshotConfirmed.json` at revision
+`d72a30e6445006ad50510fc2a1a9358dc9cb163e`, including its expected transaction ID.
+Tests use it to verify CBOR decoding, hashing the original body, and forwarding
+the unchanged envelope to local HTTP mocks. It is a codec fixture, not a claim
+of a valid spend against a live Head. No submission test contacts a live node.

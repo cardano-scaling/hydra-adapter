@@ -2,16 +2,18 @@
 
 [![CI](https://github.com/cardano-scaling/hydra-adapter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cardano-scaling/hydra-adapter/actions/workflows/ci.yml)
 
-A Rust information service for agents and trading applications using Hydra.
+A Rust service for agents and trading applications using Hydra.
 It queries hydra-node on demand and exposes a small HTTP API for Head state,
-UTxOs, and protocol parameters. A reusable Rust client powers the server.
+UTxOs, protocol parameters, and signed transaction submission. A reusable Rust
+client powers the server.
 There is no background polling or WebSocket connection in the default build.
 
 The first use case is agents buying API access through atomic swaps. The trading
 adapter builds the transaction; a separate signing component authorizes it.
 See the [commerce proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badbb071eb2f37990).
 This service does not construct or sign transactions, hold keys, grant API
-credentials, or administer Heads. Submission and confirmation are later work.
+credentials, or administer Heads. It reports the outcome returned during
+submission; tracking pending transactions is later work.
 
 ## Run the server
 
@@ -37,6 +39,7 @@ All options are available through flags or environment variables:
 The node URL may include a reverse-proxy path prefix. Credentials, queries and
 fragments in that URL are rejected. Invalid configuration fails startup.
 Ctrl-C and SIGTERM stop accepting requests and let in-flight requests finish.
+Submission always checks the request's Head ID, regardless of this optional flag.
 
 ## Query from a trading adapter
 
@@ -74,12 +77,35 @@ response to that Head, and querying does not reserve outputs. Consumers must
 check lifecycle state and handle inputs being spent before submission. Upstream
 loss returns an error, never a stale cached response.
 
+## Submit a signed transaction
+
+Send `POST /v1/transactions` with `Content-Type: application/json` and two fields:
+`headId` (the intended 28-byte hex Head ID) and `cborHex` (a complete signed Conway
+transaction encoded as hex). With those fields saved in `submission.json`:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8080/v1/transactions \
+  --json @submission.json
+```
+
+The adapter checks CBOR structure and that the intended Head is currently Open,
+then forwards the original transaction once. It returns `confirmed`, `pending`,
+`invalid`, `rejected`, or `unknown`, with the transaction ID. Pending is not
+confirmation. A timeout or lost response can leave the result unknown even if
+Hydra processed the transaction; do not automatically resubmit it. The Head
+preflight is a separate observation, not an atomic submission guarantee.
+See the [submission contract](docs/api.md#transaction-submission) for limits,
+response fields, and HTTP statuses.
+
 ## Use the Rust library
 
 `HydraClient::new(HydraConfig { node_url })` creates the HTTP client.
 Use `head().await`, `utxos(&UtxoFilter::default()).await`, and
 `protocol_parameters().await`. `with_options` accepts timeout, response limit,
 and optional expected Head ID. Clones share the connection pool.
+Use `submit_transaction(&SubmissionRequest { head_id, cbor_hex }).await` for
+signed submission. Request/preflight errors return `Err(QueryError)`; attempted
+submissions return `Ok(SubmissionOutcome)`, including uncertain outcomes.
 
 The executable example requests all three information resources:
 
@@ -131,7 +157,10 @@ CI runs both the default service and optional WebSocket checks. Tests start loca
 HTTP/WebSocket servers; they never require a live node. HTTP tests exercise fresh
 queries, all Head states, filtering, exact values, datum/script preservation,
 expected-Head preflights, errors, timeouts, and recovery.
+Submission tests use local mocks for all outcomes, malformed requests, Head
+checks, size limits, and uncertain delivery without retries or redirects.
 
-Main modules: client (upstream queries), information (response mapping), server
+Main modules: client (upstream HTTP), information (query response mapping),
+submission (transaction validation and outcomes), server
 (HTTP routes), utxo (Hydra/Pallas decoding), types (Cardano identifiers), and the
 optional websocket/connection modules. The server executable lives in src/bin.

@@ -1,4 +1,4 @@
-# Agent information API v1
+# Agent API v1
 
 This service queries one configured Hydra node on demand. It has no database,
 background poller, or WebSocket requirement. Responses describe observations,
@@ -15,9 +15,9 @@ HeadState is an explicit error, not silently treated as Idle.
 
 ## Routes
 
-All responses have `Cache-Control: no-store`. Only GET is supported (HEAD follows
-HTTP GET semantics without a response body). Unknown query parameters are errors
-on information routes. `/health` is process liveness, not upstream readiness.
+All responses have `Cache-Control: no-store`. HEAD follows HTTP GET semantics
+without a response body on GET routes. Unknown query parameters are errors on
+versioned routes. `/health` is process liveness, not upstream readiness.
 
 | Route | Successful response | Upstream request |
 | --- | --- | --- |
@@ -25,6 +25,7 @@ on information routes. `/health` is process liveness, not upstream readiness.
 | GET /v1/head | Head object below | GET /head |
 | GET /v1/utxos | `{"utxos":[...]}` | GET /snapshot/utxo |
 | GET /v1/protocol-parameters | `{"parameters":{...}}` | GET /protocol-parameters |
+| POST /v1/transactions | Submission outcome below | GET /head, then POST /transaction |
 
 ### Head information
 
@@ -93,7 +94,69 @@ transaction/value sizes, UTxO cost, collateral limits, protocol version, executi
 prices, maximum transaction execution units and nonempty integer cost models.
 This is compatibility validation, not full ledger validation of every parameter.
 
-## Failures
+### Transaction submission
+
+`POST /v1/transactions` accepts `Content-Type: application/json`, no query
+parameters, and exactly these fields (replace the CBOR placeholder):
+
+```json
+{
+  "headId":"794b024923644b0d4585e37faff69db2aa1ca13a3eb2e97ce5693121",
+  "cborHex":"<complete signed Conway transaction CBOR in hex>"
+}
+```
+
+The adapter validates hex and the structure of a complete Conway transaction,
+rejects trailing CBOR, and computes `txId` from the original transaction-body
+bytes. This does not verify signatures or ledger validity. Hydra performs those
+checks. The adapter neither builds nor signs transactions.
+
+The decoded transaction resource cap is 512 KiB. The HTTP JSON body cap is
+1,049,600 bytes: twice the CBOR cap for hex plus 1 KiB for fields and whitespace.
+These are adapter resource limits chosen independently of the Head's ledger
+`maxTxSize`; they are not advertised ledger limits. Requests must satisfy both
+caps. Escaped hex and excessive whitespace can reach the JSON cap sooner.
+
+Before submission the adapter queries `/head`: it must match the request's
+mandatory `headId`, match the configured expected Head if present, and be Open.
+A failed preflight returns the error envelope below and makes no submission.
+The check is **not atomic**: Hydra can change before the POST, and its submission
+endpoint does not accept an expected Head ID. Response `headId` records the
+requested identity checked during preflight, not independently verified
+confirmation provenance.
+
+The upstream POST body is a `Tx ConwayEra` text envelope with an empty description
+and the original `cborHex`, without re-encoding the transaction. The adapter
+attempts the POST once, without retries or redirects. Its response has `status`,
+`headId`, and a lowercase 32-byte hex `txId`, plus the fields below:
+
+| HTTP | status | Additional fields and meaning |
+| --- | --- | --- |
+| 200 | confirmed | `snapshotNumber`: decimal string; Hydra returned SubmitTxConfirmed |
+| 202 | pending | `waitTimedOut`: boolean; Hydra returned SubmitTxSubmitted, not confirmation |
+| 400 | invalid | `validationError`: Hydra's validation message |
+| 503 | rejected | `reason`: Hydra's rejection message |
+| 504 | unknown | `reason: "timeout"`; the POST or response read timed out |
+| 503 | unknown | `reason: "transport"`; connection or response read failed |
+| 502 | unknown | `reason`: invalidResponse, unexpectedStatus, or responseTooLarge |
+
+Unknown outcomes also include `upstreamStatus` (integer or null when no status
+was received). All outcomes include the computed transaction ID. For example:
+
+```json
+{"status":"pending","headId":"794b024923644b0d4585e37faff69db2aa1ca13a3eb2e97ce5693121","txId":"0183949c8eab2d1e5b17d36faa7197b1af3002a1285f05ebf8c3a0aadf304797","waitTimedOut":false}
+```
+
+`waitTimedOut: true` means Hydra returned its timeout message with HTTP 202;
+it does not mean rejection. A client-side timeout instead produces `unknown`.
+Missing, malformed, oversized or incompatible replies after the POST are also
+unknown: the transaction may already have been processed. **Do not infer failure
+or automatically retry from pending or unknown.** Retain the transaction ID for
+reconciliation. This version has no transaction tracking endpoint or persistent
+submission history. The same timeout and response limit configured for queries
+apply to submission. Preflight and POST each have their own timeout interval.
+
+## Query and submission preflight failures
 
 ```json
 {"error":{"code":"upstream_timeout","message":"Hydra request timed out"}}
@@ -102,10 +165,15 @@ This is compatibility validation, not full ledger validation of every parameter.
 | HTTP | Code | Meaning |
 | --- | --- | --- |
 | 400 | invalid_query | Invalid/duplicate/unknown information query parameter |
+| 400 | invalid_request | Malformed JSON, missing/unknown fields, or invalid field types |
+| 400 | invalid_transaction | Invalid, oversized or unsupported transaction CBOR |
+| 413 | request_too_large | Submission JSON body exceeds 1,049,600 bytes |
+| 415 | unsupported_media_type | Submission requires application/json |
 | 404 | snapshot_unavailable | Upstream has no snapshot UTxO |
 | 404 | not_found | Unknown server route |
 | 405 | method_not_allowed | Unsupported HTTP method |
-| 409 | head_mismatch | Configured expected Head differs, or the node is Idle |
+| 409 | head_mismatch | Requested/configured Head differs, or the node is Idle |
+| 409 | head_not_open | Submission preflight found a matching Head that is not Open; includes actualState |
 | 502 | upstream_error | Upstream non-success; includes upstreamStatus |
 | 502 | invalid_upstream_response | Malformed JSON or incompatible required data |
 | 502 | unsupported_head_state | Unrecognized HeadState tag |
@@ -115,7 +183,9 @@ This is compatibility validation, not full ledger validation of every parameter.
 
 Internal configuration errors prevent startup; they are not returned as a
 successful liveness response. Error responses never forward an upstream error
-body or URL containing deployment details. Head mismatch includes expectedHeadId
+body or URL containing deployment details. Submission outcomes above are a
+separate response shape; invalid/rejected outcomes include Hydra's explicit
+validation/rejection message. Head mismatch includes expectedHeadId
 and actualHeadId (possibly null).
 
 ## Expected Head and freshness

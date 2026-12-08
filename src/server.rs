@@ -1,12 +1,15 @@
-//! Thin HTTP routes over the stateless Hydra query client.
+//! Thin HTTP routes over the Hydra query and submission client.
 use crate::{HydraClient, QueryError, UtxoFilter};
 use axum::{
     Json, Router,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{
+        DefaultBodyLimit, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -17,6 +20,12 @@ pub fn router(client: HydraClient) -> Router {
         .route("/v1/head", get(head))
         .route("/v1/utxos", get(utxos))
         .route("/v1/protocol-parameters", get(parameters))
+        .route(
+            "/v1/transactions",
+            post(submit).layer(DefaultBodyLimit::max(
+                crate::submission::MAX_SUBMISSION_BODY_BYTES,
+            )),
+        )
         .fallback(|| async {
             error_response(StatusCode::NOT_FOUND, "not_found", "route not found")
         })
@@ -76,7 +85,8 @@ async fn parameters(
 impl IntoResponse for QueryError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::InvalidQuery(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidQuery(_) | Self::InvalidTransaction(_) => StatusCode::BAD_REQUEST,
+            Self::HeadNotOpen(_) => StatusCode::CONFLICT,
             Self::HeadMismatch { .. } => StatusCode::CONFLICT,
             Self::SnapshotUnavailable => StatusCode::NOT_FOUND,
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
@@ -89,6 +99,9 @@ impl IntoResponse for QueryError {
             Self::HeadMismatch { expected, actual } => {
                 response["error"]["expectedHeadId"] = json!(expected);
                 response["error"]["actualHeadId"] = json!(actual);
+            }
+            Self::HeadNotOpen(state) => {
+                response["error"]["actualState"] = json!(state);
             }
             Self::UpstreamStatus(status) => {
                 response["error"]["upstreamStatus"] = json!(status);
@@ -104,4 +117,62 @@ fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
         Json(json!({"error": {"code": code, "message": message}})),
     )
         .into_response()
+}
+
+async fn submit(
+    State(client): State<HydraClient>,
+    params: Result<Query<NoQuery>, QueryRejection>,
+    body: Result<Json<crate::SubmissionRequest>, JsonRejection>,
+) -> Response {
+    if let Err(error) = query(params) {
+        return error.into_response();
+    }
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(error) => {
+            let (status, code, message) = match error.status() {
+                StatusCode::PAYLOAD_TOO_LARGE => (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request_too_large",
+                    "transaction request exceeds 1049600 bytes",
+                ),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "unsupported_media_type",
+                    "expected application/json",
+                ),
+                _ => (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "expected headId and cborHex in a JSON object",
+                ),
+            };
+            return error_response(status, code, message);
+        }
+    };
+    match client.submit_transaction(&request).await {
+        Ok(outcome) => outcome.into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+impl IntoResponse for crate::SubmissionOutcome {
+    fn into_response(self) -> Response {
+        use crate::{SubmissionOutcome as Outcome, SubmissionUncertainty as Reason};
+        let status = match &self {
+            Outcome::Confirmed { .. } => StatusCode::OK,
+            Outcome::Pending { .. } => StatusCode::ACCEPTED,
+            Outcome::Invalid { .. } => StatusCode::BAD_REQUEST,
+            Outcome::Rejected { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Outcome::Unknown {
+                reason: Reason::Timeout,
+                ..
+            } => StatusCode::GATEWAY_TIMEOUT,
+            Outcome::Unknown {
+                reason: Reason::Transport,
+                ..
+            } => StatusCode::SERVICE_UNAVAILABLE,
+            Outcome::Unknown { .. } => StatusCode::BAD_GATEWAY,
+        };
+        (status, Json(self)).into_response()
+    }
 }

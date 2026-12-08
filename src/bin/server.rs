@@ -5,7 +5,7 @@ use std::{net::SocketAddr, time::Duration};
 #[derive(Parser)]
 #[command(
     version,
-    about = "Query Hydra information over HTTP without a WebSocket cache"
+    about = "Query Hydra information and submit signed transactions over HTTP"
 )]
 struct Args {
     #[arg(long, env = "HYDRA_NODE_URL")]
@@ -34,10 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    eprintln!(
-        "Hydra information API listening on {}",
-        listener.local_addr()?
-    );
+    eprintln!("Hydra API listening on {}", listener.local_addr()?);
     axum::serve(listener, server::router(client))
         .with_graceful_shutdown(shutdown())
         .await?;

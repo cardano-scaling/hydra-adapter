@@ -4,6 +4,8 @@ mod connection;
 mod error;
 mod information;
 pub mod server;
+mod submission;
+pub use submission::{SubmissionOutcome, SubmissionRequest, SubmissionUncertainty};
 mod types;
 mod utxo;
 #[cfg(feature = "websocket")]
