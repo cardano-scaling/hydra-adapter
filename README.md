@@ -22,10 +22,14 @@ Implemented:
 
 - HTTP/HTTPS node URL validation and conversion to a WebSocket connection.
 - A ten-second connection timeout and handling of WebSocket control messages.
-- Typed `Greetings`, `SnapshotConfirmed`, `HeadIsOpen`, and `HeadIsClosed` events.
+- Typed `Greetings`, `SnapshotConfirmed`, `HeadIsOpen`, `HeadIsClosed`,
+  `ReadyToFanout`, and `HeadIsFinalized` events.
 - Access to the last observed Head status, ID, and cached UTxO. Opening a Head
   clears the cache; closing the current Head sets its status to Closed and clears
-  the cache. Snapshots update it only for the current, open Head.
+  the cache. `ReadyToFanout` sets the matching Head to FanoutPossible and clears
+  the cache. Matching `HeadIsFinalized` returns the status to Idle and clears
+  the Head ID and cache; finalized outputs remain available in the event.
+  Snapshots update the cache only for the current, open Head.
 - Pallas-backed fixed-size Head IDs and transaction IDs with hex formatting.
 - Typed UTxOs from `Greetings.snapshotUtxo`, including native assets, datum hashes,
   inline datum CBOR, and native/Plutus V1-V3 reference scripts.

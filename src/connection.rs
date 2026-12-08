@@ -62,6 +62,23 @@ impl HydraConnection {
                                 self.utxo = None;
                             }
                         }
+                        ServerMessage::ReadyToFanout { head_id } => {
+                            if let Some(info) = self.head_info.as_mut()
+                                && info.id == Some(*head_id)
+                            {
+                                info.status = HeadStatus::FanoutPossible;
+                                self.utxo = None;
+                            }
+                        }
+                        ServerMessage::HeadIsFinalized { head_id, .. } => {
+                            if let Some(info) = self.head_info.as_mut()
+                                && info.id == Some(*head_id)
+                            {
+                                info.status = HeadStatus::Idle;
+                                info.id = None;
+                                self.utxo = None;
+                            }
+                        }
                     }
                     return Ok(Some(message));
                 }

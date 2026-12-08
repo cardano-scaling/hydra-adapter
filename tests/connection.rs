@@ -441,3 +441,177 @@ async fn closure_for_another_head_preserves_info_and_utxo() {
     );
     assert_eq!(connection.utxo(), Some(&previous_utxo));
 }
+
+#[tokio::test]
+async fn ready_to_fanout_updates_closed_head_and_clears_utxo() {
+    let (mut connection, mut server) = connection_pair().await;
+    let utxo: serde_json::Value = serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+    let greeting = serde_json::json!({
+        "tag": "Greetings",
+        "headStatus": "Closed",
+        "hydraHeadId": "ab".repeat(28),
+        "hydraNodeVersion": "2.5.0",
+        "snapshotUtxo": utxo,
+    });
+    server
+        .send(Message::Text(greeting.to_string().into()))
+        .await
+        .unwrap();
+    next(&mut connection).await.unwrap();
+    assert_eq!(connection.head_info().unwrap().status, HeadStatus::Closed);
+    assert!(!connection.utxo().unwrap().is_empty());
+
+    let ready = serde_json::json!({
+        "tag": "ReadyToFanout",
+        "headId": "ab".repeat(28),
+    });
+    server
+        .send(Message::Text(ready.to_string().into()))
+        .await
+        .unwrap();
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(message, Some(ServerMessage::ReadyToFanout { .. })));
+    assert_eq!(
+        connection.head_info(),
+        Some(&HeadInfo {
+            status: HeadStatus::FanoutPossible,
+            id: Some(hydra_adapter::HeadId::try_from("ab".repeat(28)).unwrap()),
+        })
+    );
+    assert!(connection.utxo().is_none());
+}
+
+#[tokio::test]
+async fn ready_to_fanout_for_another_head_preserves_info_and_utxo() {
+    let (mut connection, mut server) = connection_with_cached_utxo().await;
+    let previous_utxo = connection.utxo().unwrap().clone();
+    let ready = serde_json::json!({
+        "tag": "ReadyToFanout",
+        "headId": "cd".repeat(28),
+    });
+    server
+        .send(Message::Text(ready.to_string().into()))
+        .await
+        .unwrap();
+    let message = next(&mut connection).await.unwrap();
+    assert!(matches!(message, Some(ServerMessage::ReadyToFanout { .. })));
+    assert_eq!(
+        connection.head_info(),
+        Some(&HeadInfo {
+            status: HeadStatus::Open,
+            id: Some(hydra_adapter::HeadId::try_from("ab".repeat(28)).unwrap()),
+        })
+    );
+    assert_eq!(connection.utxo(), Some(&previous_utxo));
+}
+
+#[tokio::test]
+async fn finalization_returns_idle_and_clears_head_identity_and_utxo() {
+    for status in ["FanoutPossible", "FanningOut"] {
+        let (mut connection, mut server) = connection_pair().await;
+        let utxo: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/utxo.json")).unwrap();
+        let expected_utxo: hydra_adapter::Utxo = serde_json::from_value(utxo.clone()).unwrap();
+        let head_id = hydra_adapter::HeadId::try_from("ab".repeat(28)).unwrap();
+        let greeting = serde_json::json!({
+            "tag": "Greetings",
+            "headStatus": status,
+            "hydraHeadId": "ab".repeat(28),
+            "hydraNodeVersion": "2.5.0",
+            "snapshotUtxo": utxo.clone(),
+        });
+        server
+            .send(Message::Text(greeting.to_string().into()))
+            .await
+            .unwrap();
+        next(&mut connection).await.unwrap();
+        assert_eq!(connection.head_info().unwrap().id, Some(head_id));
+        assert!(!connection.utxo().unwrap().is_empty());
+
+        let finalized = serde_json::json!({
+            "tag": "HeadIsFinalized",
+            "headId": "ab".repeat(28),
+            "finalizedUTxO": utxo.clone(),
+        });
+        server
+            .send(Message::Text(finalized.to_string().into()))
+            .await
+            .unwrap();
+        let message = next(&mut connection).await.unwrap();
+        let Some(ServerMessage::HeadIsFinalized {
+            head_id: event_head_id,
+            finalized_utxo,
+        }) = message
+        else {
+            panic!("expected HeadIsFinalized");
+        };
+        assert_eq!(event_head_id, head_id);
+        assert_eq!(finalized_utxo, expected_utxo);
+        assert_eq!(
+            connection.head_info(),
+            Some(&HeadInfo {
+                status: HeadStatus::Idle,
+                id: None
+            })
+        );
+        assert!(connection.utxo().is_none());
+
+        let confirmed = serde_json::json!({
+            "tag": "SnapshotConfirmed",
+            "headId": "ab".repeat(28),
+            "snapshot": { "number": 2, "utxo": utxo },
+        });
+        server
+            .send(Message::Text(confirmed.to_string().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            next(&mut connection).await.unwrap(),
+            Some(ServerMessage::SnapshotConfirmed { .. })
+        ));
+        assert_eq!(
+            connection.head_info(),
+            Some(&HeadInfo {
+                status: HeadStatus::Idle,
+                id: None
+            })
+        );
+        assert!(connection.utxo().is_none());
+    }
+}
+
+#[tokio::test]
+async fn finalization_for_another_head_preserves_info_and_utxo() {
+    let (mut connection, mut server) = connection_with_cached_utxo().await;
+    let previous_utxo = connection.utxo().unwrap().clone();
+    let finalized = serde_json::json!({
+        "tag": "HeadIsFinalized",
+        "headId": "cd".repeat(28),
+        "finalizedUTxO": {},
+    });
+    server
+        .send(Message::Text(finalized.to_string().into()))
+        .await
+        .unwrap();
+    let message = next(&mut connection).await.unwrap();
+    let Some(ServerMessage::HeadIsFinalized {
+        head_id,
+        finalized_utxo,
+    }) = message
+    else {
+        panic!("expected HeadIsFinalized");
+    };
+    assert_eq!(
+        head_id,
+        hydra_adapter::HeadId::try_from("cd".repeat(28)).unwrap()
+    );
+    assert!(finalized_utxo.is_empty());
+    assert_eq!(
+        connection.head_info(),
+        Some(&HeadInfo {
+            status: HeadStatus::Open,
+            id: Some(hydra_adapter::HeadId::try_from("ab".repeat(28)).unwrap()),
+        })
+    );
+    assert_eq!(connection.utxo(), Some(&previous_utxo));
+}

@@ -175,6 +175,14 @@ pub enum ServerMessage {
     HeadIsClosed {
         head_id: HeadId,
     },
+    ReadyToFanout {
+        head_id: HeadId,
+    },
+    HeadIsFinalized {
+        head_id: HeadId,
+        #[serde(rename = "finalizedUTxO")]
+        finalized_utxo: Utxo,
+    },
 }
 
 #[derive(Debug, Deserialize)]
