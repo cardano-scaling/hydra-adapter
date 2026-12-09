@@ -1,5 +1,5 @@
 //! Submission wire validation and explicit outcomes, including uncertain delivery.
-use crate::{HeadId, QueryError};
+use crate::{HeadId, QueryError, TxId};
 use pallas_codec::minicbor;
 use pallas_crypto::hash::Hasher;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ pub struct SubmissionRequest {
     pub cbor_hex: String,
 }
 impl SubmissionRequest {
-    pub(crate) fn transaction_id(&self) -> Result<String, QueryError> {
+    pub(crate) fn transaction_id(&self) -> Result<TxId, QueryError> {
         if self.cbor_hex.len() > MAX_TRANSACTION_BYTES * 2 {
             return Err(QueryError::InvalidTransaction(
                 "transaction exceeds 512 KiB".into(),
@@ -37,7 +37,7 @@ impl SubmissionRequest {
             ));
         }
         // Hash the body as supplied: re-encoding can change the signed bytes.
-        Ok(Hasher::<256>::hash(tx.transaction_body.raw_cbor()).to_string())
+        Ok(Hasher::<256>::hash(tx.transaction_body.raw_cbor()).into())
     }
 }
 
@@ -60,33 +60,33 @@ pub enum SubmissionUncertainty {
 pub enum SubmissionOutcome {
     Confirmed {
         head_id: HeadId,
-        tx_id: String,
+        tx_id: TxId,
         snapshot_number: String,
     },
     Pending {
         head_id: HeadId,
-        tx_id: String,
+        tx_id: TxId,
         wait_timed_out: bool,
     },
     Invalid {
         head_id: HeadId,
-        tx_id: String,
+        tx_id: TxId,
         validation_error: String,
     },
     Rejected {
         head_id: HeadId,
-        tx_id: String,
+        tx_id: TxId,
         reason: String,
     },
     Unknown {
         head_id: HeadId,
-        tx_id: String,
+        tx_id: TxId,
         reason: SubmissionUncertainty,
         upstream_status: Option<u16>,
     },
 }
 impl SubmissionOutcome {
-    pub(crate) fn decode(status: u16, json: Value, head_id: HeadId, tx_id: String) -> Self {
+    pub(crate) fn decode(status: u16, json: Value, head_id: HeadId, tx_id: TxId) -> Self {
         match (status, json.get("tag").and_then(Value::as_str)) {
             (200, Some("SubmitTxConfirmed")) => {
                 if let Some(number) = json.get("snapshotNumber").and_then(Value::as_u64) {

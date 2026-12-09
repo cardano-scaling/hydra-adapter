@@ -4,13 +4,22 @@ use axum::{
     extract::{Request, State},
     response::Response,
 };
-use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, server};
+use futures_util::{SinkExt, StreamExt};
+use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, QueryError, server};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Notify,
+    task::{JoinHandle, JoinSet},
+};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{Message, handshake::server::Request as WebSocketRequest},
+};
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/http/transaction.json")).unwrap()
@@ -43,6 +52,7 @@ struct Mock {
     head: Arc<Mutex<Reply>>,
     reply: Arc<Mutex<Reply>>,
     calls: Arc<Mutex<Vec<(String, String, Value)>>>,
+    post_received: Arc<Notify>,
 }
 struct Running {
     url: String,
@@ -80,6 +90,7 @@ async fn handler(State(mock): State<Mock>, request: Request) -> Response {
     let reply = if path == "/prefix/head" && method == "GET" {
         mock.head.lock().unwrap().clone()
     } else if path == "/prefix/transaction" && method == "POST" {
+        mock.post_received.notify_one();
         mock.reply.lock().unwrap().clone()
     } else {
         panic!("unexpected upstream request: {method} {path}")
@@ -110,6 +121,7 @@ async fn setup(options: HttpOptions) -> (Mock, Running, Running) {
             json!({"tag":"SubmitTxSubmitted"}),
         ))),
         calls: Arc::default(),
+        post_received: Arc::default(),
     };
     let upstream = serve(Router::new().fallback(handler).with_state(mock.clone())).await;
     let client = HydraClient::with_options(
@@ -139,6 +151,470 @@ fn post_count(mock: &Mock) -> usize {
         .iter()
         .filter(|x| x.0 == "POST")
         .count()
+}
+
+// Share one port between the existing HTTP mock and a scripted WebSocket.
+async fn serve_observed(
+    upstream: &Running,
+    mock: &Mock,
+    accepted: bool,
+    disconnect: bool,
+) -> Running {
+    let events = if accepted {
+        vec![text(json!({
+            "tag": "TxValid",
+            "headId": "ab".repeat(28),
+            "transactionId": fixture()["txId"],
+        }))]
+    } else {
+        vec![]
+    };
+    serve_scripted(
+        upstream,
+        mock,
+        ObserverScript {
+            events,
+            disconnect,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+fn text(value: Value) -> Message {
+    Message::Text(value.to_string().into())
+}
+
+fn confirmed_snapshot(number: u64) -> Value {
+    json!({
+        "tag": "SnapshotConfirmed",
+        "headId": "ab".repeat(28),
+        "snapshot": {
+            "number": number,
+            "confirmed": [{"txId": fixture()["txId"]}],
+        },
+    })
+}
+
+#[derive(Clone)]
+struct ObserverScript {
+    greeting: Option<Message>,
+    events: Vec<Message>,
+    event_delay: Duration,
+    disconnect: bool,
+}
+
+impl Default for ObserverScript {
+    fn default() -> Self {
+        Self {
+            greeting: Some(text(json!({
+                "tag": "Greetings",
+                "headStatus": "Open",
+                "hydraHeadId": "ab".repeat(28),
+            }))),
+            events: vec![],
+            event_delay: Duration::ZERO,
+            disconnect: false,
+        }
+    }
+}
+
+async fn serve_scripted(upstream: &Running, mock: &Mock, script: ObserverScript) -> Running {
+    let backend = upstream.url.strip_prefix("http://").unwrap().to_owned();
+    let post_received = mock.post_received.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
+        loop {
+            tokio::select! {
+                connection = listener.accept() => {
+                    let (mut stream, _) = connection.unwrap();
+                    let backend = backend.clone();
+                    let post_received = post_received.clone();
+                    let script = script.clone();
+                    connections.spawn(async move {
+                        let mut prefix = [0; 4096];
+                        let websocket = loop {
+                            let n = stream.peek(&mut prefix).await.unwrap();
+                            assert!(n > 0, "connection closed before request");
+                            if prefix[..n].windows(2).any(|bytes| bytes == b"\r\n") {
+                                break prefix[..n].starts_with(b"GET /prefix/?");
+                            }
+                            tokio::task::yield_now().await;
+                        };
+                        if !websocket {
+                            let mut target = TcpStream::connect(backend).await.unwrap();
+                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
+                            return;
+                        }
+
+                        let mut socket = accept_hdr_async(stream, |request: &WebSocketRequest, response| {
+                            assert_eq!(request.uri().path(), "/prefix/");
+                            assert_eq!(request.uri().query(), Some("history=no&snapshot-utxo=no&encoding=json"));
+                            Ok(response)
+                        }).await.unwrap();
+                        if let Some(greeting) = script.greeting {
+                            socket.send(greeting).await.unwrap();
+                            post_received.notified().await;
+                            tokio::time::sleep(script.event_delay).await;
+                            for event in script.events {
+                                socket.send(event).await.unwrap();
+                            }
+                        }
+                        if script.disconnect {
+                            socket.send(Message::Close(None)).await.unwrap();
+                        }
+                        while let Some(message) = socket.next().await {
+                            if message.is_err() || matches!(message, Ok(Message::Close(_))) {
+                                break;
+                            }
+                        }
+                    });
+                }
+                result = connections.join_next(), if !connections.is_empty() => {
+                    result.unwrap().unwrap();
+                }
+            }
+        }
+    });
+    Running { url, task }
+}
+
+#[tokio::test]
+async fn waiting_submission_finishes_with_pending_or_unknown() {
+    // HTTP acceptance, WebSocket acceptance, observer disconnects (otherwise times out).
+    for (http_accepted, ws_accepted, disconnect) in [
+        (true, false, false),
+        (true, false, true),
+        (false, true, false),
+        (false, true, true),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        *mock.reply.lock().unwrap() = if http_accepted {
+            Reply::json(
+                202,
+                json!({"tag":"SubmitTxSubmitted", "timeoutMessage":"node wait expired"}),
+            )
+        } else {
+            Reply::json(500, json!({"error":"upstream failed"}))
+        };
+        let observed = serve_observed(&upstream, &mock, ws_accepted, disconnect).await;
+        let client = HydraClient::new(HydraConfig {
+            node_url: format!("{}/prefix", observed.url),
+        })
+        .unwrap();
+        let request = serde_json::from_value(request()).unwrap();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.submit_transaction_and_wait(&request, Duration::from_millis(100)),
+        )
+        .await
+        .expect("submission did not finish")
+        .unwrap();
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["headId"], "ab".repeat(28));
+        assert_eq!(outcome["txId"], fixture()["txId"]);
+        if http_accepted || ws_accepted {
+            assert_eq!(outcome["status"], "pending");
+            assert_eq!(outcome["waitTimedOut"], !disconnect);
+        } else {
+            assert_eq!(outcome["status"], "unknown");
+            assert_eq!(outcome["reason"], "unexpectedStatus");
+            assert_eq!(outcome["upstreamStatus"], 500);
+        }
+        assert_eq!(post_count(&mock), 1);
+    }
+}
+
+#[tokio::test]
+async fn observer_disconnect_still_allows_http_confirmation() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    *mock.reply.lock().unwrap() = Reply {
+        delay: Duration::from_millis(200),
+        ..Reply::json(200, json!({"tag":"SubmitTxConfirmed", "snapshotNumber":42}))
+    };
+    let observed = serve_observed(&upstream, &mock, false, true).await;
+    let client = HydraClient::new(HydraConfig {
+        node_url: format!("{}/prefix", observed.url),
+    })
+    .unwrap();
+    let request = serde_json::from_value(request()).unwrap();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.submit_transaction_and_wait(&request, Duration::from_millis(100)),
+    )
+    .await
+    .expect("submission did not finish")
+    .unwrap();
+    let outcome = serde_json::to_value(outcome).unwrap();
+    assert_eq!(outcome["status"], "confirmed");
+    assert_eq!(outcome["snapshotNumber"], "42");
+    assert_eq!(post_count(&mock), 1);
+}
+
+async fn observe_result(
+    node: &Running,
+    options: HttpOptions,
+    confirmation_timeout: Duration,
+) -> Result<Value, QueryError> {
+    let client = HydraClient::with_options(
+        HydraConfig {
+            node_url: format!("{}/prefix", node.url),
+        },
+        options,
+    )
+    .unwrap();
+    let request = serde_json::from_value(request()).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        client.submit_transaction_and_wait(&request, confirmation_timeout),
+    )
+    .await
+    .expect("waiting submission stalled")
+    .map(|outcome| serde_json::to_value(outcome).unwrap())
+}
+
+#[tokio::test]
+async fn snapshot_confirmation_arrives_before_http_response() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    *mock.reply.lock().unwrap() = Reply {
+        delay: Duration::from_secs(10),
+        ..Reply::json(202, json!({"tag":"SubmitTxSubmitted"}))
+    };
+    let observed = serve_scripted(
+        &upstream,
+        &mock,
+        ObserverScript {
+            events: vec![text(confirmed_snapshot(9007199254740993))],
+            ..Default::default()
+        },
+    )
+    .await;
+    let outcome = observe_result(&observed, HttpOptions::default(), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(outcome["status"], "confirmed");
+    assert_eq!(outcome["snapshotNumber"], "9007199254740993");
+    assert_eq!(outcome["txId"], fixture()["txId"]);
+    assert_eq!(outcome["headId"], "ab".repeat(28));
+    assert_eq!(post_count(&mock), 1);
+}
+
+#[tokio::test]
+async fn unrelated_updates_do_not_finish_confirmation_wait() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let mut wrong_head_snapshot = confirmed_snapshot(7);
+    wrong_head_snapshot["headId"] = json!("cd".repeat(28));
+    let mut wrong_tx_snapshot = confirmed_snapshot(8);
+    wrong_tx_snapshot["snapshot"]["confirmed"] = json!([{"txId":"ef".repeat(32)}]);
+    let mut empty_snapshot = confirmed_snapshot(9);
+    empty_snapshot["snapshot"]["confirmed"] = json!([]);
+    let observed = serve_scripted(&upstream, &mock, ObserverScript {
+        events: vec![
+            text(json!({"tag":"PeerConnected"})),
+            text(json!({"tag":"TxInvalid", "headId":"cd".repeat(28),
+                "transaction":{"txId":fixture()["txId"]}, "validationError":{"reason":"other Head"}})),
+            text(json!({"tag":"TxInvalid", "headId":"ab".repeat(28),
+                "transaction":{"txId":"ef".repeat(32)}, "validationError":{"reason":"other transaction"}})),
+            text(wrong_head_snapshot),
+            text(wrong_tx_snapshot),
+            text(empty_snapshot),
+            text(json!({"tag":"TxValid", "headId":"ab".repeat(28), "transactionId":fixture()["txId"]})),
+            text(confirmed_snapshot(42)),
+        ],
+        ..Default::default()
+    }).await;
+    let outcome = observe_result(&observed, HttpOptions::default(), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(outcome["status"], "confirmed");
+    assert_eq!(outcome["snapshotNumber"], "42");
+    assert_eq!(post_count(&mock), 1);
+}
+
+#[tokio::test]
+async fn websocket_validation_failure_returns_invalid_outcome() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let observed = serve_scripted(
+        &upstream,
+        &mock,
+        ObserverScript {
+            events: vec![text(json!({
+                "tag":"TxInvalid", "headId":"ab".repeat(28),
+                "transaction":{"txId":fixture()["txId"]},
+                "validationError":{"reason":"input already spent"},
+            }))],
+            ..Default::default()
+        },
+    )
+    .await;
+    let outcome = observe_result(&observed, HttpOptions::default(), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(outcome["status"], "invalid");
+    assert_eq!(outcome["validationError"], "input already spent");
+    assert_eq!(outcome["txId"], fixture()["txId"]);
+    assert_eq!(post_count(&mock), 1);
+}
+
+#[tokio::test]
+async fn http_timeout_does_not_prevent_later_snapshot_confirmation() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    *mock.reply.lock().unwrap() = Reply {
+        delay: Duration::from_secs(10),
+        ..Reply::json(202, json!({"tag":"SubmitTxSubmitted"}))
+    };
+    let observed = serve_scripted(
+        &upstream,
+        &mock,
+        ObserverScript {
+            events: vec![text(confirmed_snapshot(42))],
+            event_delay: Duration::from_millis(400),
+            ..Default::default()
+        },
+    )
+    .await;
+    let outcome = observe_result(
+        &observed,
+        HttpOptions {
+            timeout: Duration::from_millis(200),
+            ..Default::default()
+        },
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome["status"], "confirmed");
+    assert_eq!(outcome["snapshotNumber"], "42");
+    assert_eq!(post_count(&mock), 1);
+}
+
+#[tokio::test]
+async fn readiness_failures_never_submit_transactions() {
+    for (greeting, error_code) in [
+        (
+            Some(text(
+                json!({"tag":"Greetings", "headStatus":"Open", "hydraHeadId":"cd".repeat(28)}),
+            )),
+            "head_mismatch",
+        ),
+        (
+            Some(text(json!({"tag":"Greetings", "headStatus":"Open"}))),
+            "head_mismatch",
+        ),
+        (
+            Some(text(
+                json!({"tag":"Greetings", "headStatus":"Closed", "hydraHeadId":"ab".repeat(28)}),
+            )),
+            "head_not_open",
+        ),
+        (
+            Some(text(
+                json!({"tag":"Greetings", "hydraHeadId":"ab".repeat(28)}),
+            )),
+            "invalid_upstream_response",
+        ),
+        (Some(Message::Text("{".into())), "invalid_upstream_response"),
+        (None, "upstream_timeout"),
+    ] {
+        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        let observed = serve_scripted(
+            &upstream,
+            &mock,
+            ObserverScript {
+                greeting,
+                ..Default::default()
+            },
+        )
+        .await;
+        let error = observe_result(
+            &observed,
+            HttpOptions {
+                timeout: Duration::from_millis(200),
+                ..Default::default()
+            },
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), error_code);
+        assert_eq!(post_count(&mock), 0);
+    }
+}
+
+#[tokio::test]
+async fn zero_confirmation_timeout_makes_no_upstream_requests() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let error = observe_result(&upstream, HttpOptions::default(), Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_configuration");
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn definitive_http_outcomes_do_not_wait_for_websocket_updates() {
+    for (status, response, expected) in [
+        (
+            200,
+            json!({"tag":"SubmitTxConfirmed", "snapshotNumber":42}),
+            "confirmed",
+        ),
+        (
+            400,
+            json!({"tag":"SubmitTxInvalid", "validationError":"bad input"}),
+            "invalid",
+        ),
+        (
+            503,
+            json!({"tag":"SubmitTxRejected", "reason":"broadcast stalled"}),
+            "rejected",
+        ),
+    ] {
+        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        *mock.reply.lock().unwrap() = Reply::json(status, response);
+        let observed = serve_scripted(&upstream, &mock, ObserverScript::default()).await;
+        let outcome = observe_result(&observed, HttpOptions::default(), Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(outcome["status"], expected);
+        assert_eq!(post_count(&mock), 1);
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_oversized_events_preserve_known_acceptance() {
+    for event in [
+        Message::Text("{".into()),
+        Message::Text("x".repeat(2048).into()),
+    ] {
+        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        let observed = serve_scripted(
+            &upstream,
+            &mock,
+            ObserverScript {
+                events: vec![event],
+                ..Default::default()
+            },
+        )
+        .await;
+        let outcome = observe_result(
+            &observed,
+            HttpOptions {
+                max_response_bytes: 1024,
+                ..Default::default()
+            },
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome["status"], "pending");
+        assert_eq!(outcome["waitTimedOut"], false);
+        assert_eq!(post_count(&mock), 1);
+    }
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ mod information;
 pub mod server;
 mod submission;
 pub use submission::{SubmissionOutcome, SubmissionRequest, SubmissionUncertainty};
+mod confirmation;
 mod types;
 mod utxo;
 pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};

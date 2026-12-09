@@ -1,6 +1,6 @@
 use crate::{
-    HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, UtxoFilter,
-    UtxoInformation,
+    HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, SubmissionOutcome,
+    UtxoFilter, UtxoInformation, confirmation::TransactionUpdate,
 };
 use serde_json::Value;
 use std::time::Duration;
@@ -148,18 +148,17 @@ impl HydraClient {
         &self,
         request: &crate::SubmissionRequest,
     ) -> Result<crate::SubmissionOutcome, QueryError> {
-        use crate::{HeadStateKind, SubmissionOutcome, SubmissionUncertainty};
-        let tx_id = request.transaction_id()?;
-        let head = self.head().await?;
-        if head.head_id != Some(request.head_id) {
-            return Err(QueryError::HeadMismatch {
-                expected: request.head_id.to_string(),
-                actual: head.head_id.map(|id| id.to_string()),
-            });
-        }
-        if head.state != HeadStateKind::Open {
-            return Err(QueryError::HeadNotOpen(format!("{:?}", head.state)));
-        }
+        let tx_id = self.submission_preflight(request).await?;
+        self.post_transaction(request, tx_id).await
+    }
+
+    async fn post_transaction(
+        &self,
+        request: &crate::SubmissionRequest,
+        tx_id: crate::TxId,
+    ) -> Result<crate::SubmissionOutcome, QueryError> {
+        use crate::{SubmissionOutcome, SubmissionUncertainty};
+
         let url = self
             .base_url
             .join("transaction")
@@ -203,7 +202,130 @@ impl HydraClient {
             }),
         }
     }
+
+    async fn submission_preflight(
+        &self,
+        request: &crate::SubmissionRequest,
+    ) -> Result<crate::TxId, QueryError> {
+        let tx_id = request.transaction_id()?;
+        let head = self.head().await?;
+        if head.head_id != Some(request.head_id) {
+            return Err(QueryError::HeadMismatch {
+                expected: request.head_id.to_string(),
+                actual: head.head_id.map(|id| id.to_string()),
+            });
+        }
+
+        if head.state != crate::HeadStateKind::Open {
+            return Err(QueryError::HeadNotOpen(format!("{:?}", head.state)));
+        }
+
+        Ok(tx_id)
+    }
+
+    /// Submit once and observe confirmation after establishing a ready WebSocket.
+    /// Pending `wait_timed_out` refers to the observer deadline for this method.
+    /// If observation stops first, the in-flight HTTP request retains its own timeout.
+    pub async fn submit_transaction_and_wait(
+        &self,
+        request: &crate::SubmissionRequest,
+        confirmation_timeout: Duration,
+    ) -> Result<crate::SubmissionOutcome, QueryError> {
+        use crate::confirmation::ConfirmationObserver;
+        use tokio::time::Instant;
+
+        if confirmation_timeout.is_zero() {
+            return Err(QueryError::Configuration(
+                "confirmation timeout must be positive".into(),
+            ));
+        }
+
+        let tx_id = self.submission_preflight(request).await?;
+        let mut observer = ConfirmationObserver::connect_ready(
+            &self.base_url,
+            request.head_id,
+            self.options.timeout,
+            self.options.max_response_bytes,
+        )
+        .await?;
+        let deadline = Instant::now()
+            .checked_add(confirmation_timeout)
+            .ok_or_else(|| QueryError::Configuration("confirmation timeout is too large".into()))?;
+        let submission = self.post_transaction(request, tx_id);
+
+        tokio::pin!(submission);
+
+        let mut accepted = false;
+        let mut http_outcome: Option<crate::SubmissionOutcome> = None;
+        let mut observer_error: Option<QueryError> = None;
+
+        loop {
+            if let Some(error) = observer_error.as_ref()
+                && let Some(outcome) = http_outcome.take()
+            {
+                if accepted {
+                    return Ok(SubmissionOutcome::Pending {
+                        head_id: request.head_id,
+                        tx_id,
+                        wait_timed_out: matches!(error, QueryError::Timeout),
+                    });
+                }
+                // Preserve the HTTP uncertainty reason and status when neither source
+                // provides acceptance or a definitive outcome.
+                return Ok(outcome);
+            }
+
+            tokio::select! {
+                result = &mut submission, if http_outcome.is_none() => {
+                       match result {
+                           Ok(outcome) => {
+                              match outcome {
+                                 SubmissionOutcome::Confirmed {..} => {
+                                    return Ok(outcome);
+                                 }
+                                 SubmissionOutcome::Pending {..} => {
+                                    http_outcome = Some(outcome);
+                                    accepted = true;
+                                 }
+                                 SubmissionOutcome::Invalid {..} => {
+                                    return Ok(outcome);
+                                 }
+                                 SubmissionOutcome::Rejected {..} => {
+                                    return Ok(outcome);
+                                 }
+                                 SubmissionOutcome::Unknown {..} => {
+                                    http_outcome = Some(outcome);
+                                 }
+                              }
+                           }
+                           Err(error) => return Err(error),
+                       }
+                }
+
+                update = observer.next_update(request.head_id, tx_id, deadline), if observer_error.is_none() => {
+
+                   match update {
+                      Ok(tx_update) => {
+                        match tx_update {
+                           TransactionUpdate::Accepted => {
+                              accepted = true;
+                           }
+                           TransactionUpdate::Confirmed { snapshot_number } =>
+                              return Ok(crate::SubmissionOutcome::Confirmed { head_id: request.head_id, tx_id, snapshot_number: snapshot_number.to_string() }),
+                           TransactionUpdate::Invalid { reason } =>
+                             return Ok(crate::SubmissionOutcome::Invalid { head_id: request.head_id, tx_id, validation_error: reason }),
+                        }
+                      },
+                      Err(err) => {
+                        observer_error = Some(err);
+                    }
+                   }
+                }
+            }
+        }
+    }
 }
+
 fn transport_error(error: reqwest::Error) -> QueryError {
     if error.is_timeout() {
         QueryError::Timeout
