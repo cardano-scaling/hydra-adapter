@@ -155,34 +155,16 @@ Inline datums require inlineDatumRaw; malformed CBOR and unsupported reference
 script versions are rejected. Decoding is not script execution or ledger
 validation. See [fixture provenance](tests/fixtures/README.md).
 
-## Optional legacy WebSocket interface
-
-The previous WebSocket client is isolated behind the `websocket` feature and
-renamed `WebSocketClient`. `HydraClient` now means the on-demand HTTP client.
-The default information server never uses the event-derived cache. The legacy
-cache still lacks replay/order/disconnection freshness guarantees; it is not
-an authoritative query interface. It remains available for transport experiments
-and future transaction notifications, not as a server dependency.
-
-```sh
-cargo run --locked --features websocket --example connect
-```
-
-That legacy example uses the node URL in its source. No additional lifecycle
-cache development is required for the information service.
-
 ## Development
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-cargo clippy --all-targets --all-features --locked -- -D warnings
-cargo test --all-features --locked
 ```
 
-CI runs both the default service and optional WebSocket checks. Tests start local
-HTTP/WebSocket servers; they never require a live node. HTTP tests exercise fresh
+CI checks formatting, strict Clippy, and tests. Tests start local HTTP servers;
+they never require a live node. HTTP tests exercise fresh
 queries, all Head states, filtering, exact values, datum/script preservation,
 expected-Head preflights, errors, timeouts, and recovery.
 Submission tests use local mocks for all outcomes, malformed requests, Head
@@ -190,5 +172,5 @@ checks, size limits, and uncertain delivery without retries or redirects.
 
 Main modules: client (upstream HTTP), information (query response mapping),
 submission (transaction validation and outcomes), server
-(HTTP routes), utxo (Hydra/Pallas decoding), types (Cardano identifiers), and the
-optional websocket/connection modules. The server executable lives in src/bin.
+(HTTP routes), utxo (Hydra/Pallas decoding), and types (Cardano identifiers).
+The server executable lives in src/bin.

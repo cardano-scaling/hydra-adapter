@@ -1,38 +1,11 @@
-use crate::Utxo;
 use pallas_crypto::hash::Hash;
-#[cfg(feature = "websocket")]
-use tokio::net::TcpStream;
 
 use serde::Deserialize;
 use std::fmt;
-#[cfg(feature = "websocket")]
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 pub struct HydraConfig {
     pub node_url: String,
 }
-
-#[derive(Debug)]
-pub enum HydraError {
-    InvalidUrl(url::ParseError),
-    UnsupportedScheme(String),
-    Websocket(String),
-    ConnectionTimeout,
-    InvalidMessage(serde_json::Error),
-    UnsupportedMessage(&'static str),
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-pub enum HeadStatus {
-    Idle,
-    Open,
-    Closed,
-    FanoutPossible,
-    FanningOut,
-}
-
-#[cfg(feature = "websocket")]
-pub type HydraSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
 #[serde(transparent)]
@@ -59,12 +32,6 @@ impl TryFrom<String> for HeadId {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.parse().map(Self)
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct HeadInfo {
-    pub status: HeadStatus,
-    pub id: Option<HeadId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -154,44 +121,6 @@ impl TryFrom<String> for TxIn {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         Self::try_from(value.as_str())
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "tag", rename_all_fields = "camelCase")]
-pub enum ServerMessage {
-    Greetings {
-        head_status: HeadStatus,
-        hydra_head_id: Option<HeadId>,
-        hydra_node_version: String,
-        snapshot_utxo: Option<Utxo>,
-    },
-
-    SnapshotConfirmed {
-        head_id: HeadId,
-        snapshot: Snapshot,
-    },
-
-    HeadIsOpen {
-        head_id: HeadId,
-    },
-
-    HeadIsClosed {
-        head_id: HeadId,
-    },
-    ReadyToFanout {
-        head_id: HeadId,
-    },
-    HeadIsFinalized {
-        head_id: HeadId,
-        #[serde(rename = "finalizedUTxO")]
-        finalized_utxo: Utxo,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Snapshot {
-    pub number: u64,
-    pub utxo: Option<Utxo>,
 }
 
 #[cfg(test)]

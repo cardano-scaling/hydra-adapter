@@ -1,4 +1,4 @@
-use hydra_adapter::{DatumOption, LedgerTxOut, ScriptRef, ServerMessage, TxIn, TxOut, Utxo, Value};
+use hydra_adapter::{DatumOption, LedgerTxOut, ScriptRef, TxIn, TxOut, Utxo, Value};
 use pallas_addresses::Address;
 use pallas_codec::minicbor;
 use pallas_primitives::TransactionInput;
@@ -100,31 +100,6 @@ fn decodes_hydra_outputs_without_losing_assets_or_cbor() {
         assert_eq!(minicbor::to_vec(decoded).unwrap(), cbor);
     }
     assert_eq!((inline, hashed, native, plutus), (1, 1, 1, 1));
-}
-
-#[test]
-fn greeting_distinguishes_missing_null_empty_and_populated_utxo() {
-    let base = json!({"tag":"Greetings", "headStatus":"Open", "hydraNodeVersion":"2.5.0"});
-    let ServerMessage::Greetings { snapshot_utxo, .. } =
-        serde_json::from_value(base.clone()).unwrap()
-    else {
-        panic!("Expected Greetings message")
-    };
-    assert!(snapshot_utxo.is_none());
-    for (value, expected) in [
-        (Json::Null, None),
-        (json!({}), Some(0)),
-        (fixture(), Some(5)),
-    ] {
-        let mut greeting = base.clone();
-        greeting["snapshotUtxo"] = value;
-        let ServerMessage::Greetings { snapshot_utxo, .. } =
-            serde_json::from_value(greeting).unwrap()
-        else {
-            panic!("Expected Greetings message")
-        };
-        assert_eq!(snapshot_utxo.map(|utxo| utxo.len()), expected);
-    }
 }
 
 #[test]
