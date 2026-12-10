@@ -24,4 +24,5 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 futures-util = { version = "0.3.34", features = ["sink"] }
 a2a = { version = "0.4.3", package = "a2a-lf" }
 a2a-server = { version = "0.6.0", package = "a2a-server-lf", default-features = false }
+uuid = { version = "1.29.3", features = ["v4"] }
 

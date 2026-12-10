@@ -30,6 +30,8 @@ impl TradeState {
 #[derive(Debug)]
 pub(crate) struct Trade {
     state: TradeState,
+    seller: ParticipantId,
+    buyer: Option<ParticipantId>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,9 +40,11 @@ pub(crate) enum TradeError {
 }
 
 impl Trade {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(seller: ParticipantId) -> Self {
         Self {
             state: TradeState::Offered,
+            seller,
+            buyer: None,
         }
     }
 
@@ -62,9 +66,22 @@ impl Trade {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ParticipantId {
+    value: uuid::Uuid,
+}
+
+impl ParticipantId {
+    pub(crate) fn new() -> Self {
+        Self {
+            value: uuid::Uuid::new_v4(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Trade, TradeError, TradeState};
+    use super::{ParticipantId, Trade, TradeError, TradeState};
 
     #[test]
     fn submitted_trade_cannot_be_cancelled() {
@@ -78,7 +95,9 @@ mod tests {
 
     #[test]
     fn rejected_transition_preserves_state() {
-        let mut trade = Trade::new();
+        let mut trade = Trade::new(ParticipantId {
+            value: uuid::Uuid::new_v4(),
+        });
 
         let result = trade.transition_to(TradeState::Submitted);
 
@@ -94,7 +113,9 @@ mod tests {
 
     #[test]
     fn valid_transition_updates_state() {
-        let mut trade = Trade::new();
+        let mut trade = Trade::new(ParticipantId {
+            value: uuid::Uuid::new_v4(),
+        });
 
         let result = trade.transition_to(TradeState::Agreed);
 
