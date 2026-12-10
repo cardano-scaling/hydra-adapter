@@ -8,6 +8,7 @@ mod agent_api;
 mod confirmation;
 mod types;
 mod utxo;
+mod workflow;
 pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 
 pub use client::{HttpOptions, HydraClient};
