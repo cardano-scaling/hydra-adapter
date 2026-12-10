@@ -72,6 +72,19 @@ currently Head state.
 
 ## Run the server
 
+With Nix and flakes enabled, run directly from GitHub without cloning the repo:
+
+```sh
+nix run github:cardano-scaling/hydra-adapter -- \
+  --node-url http://127.0.0.1:4001 \
+  --a2a-url http://127.0.0.1:8080
+```
+
+This starts a local adapter connected to a Hydra node on your machine. Set
+`--node-url` to your Hydra node's address. The first run may compile the service and its
+dependencies. The flake provides packages for Linux and macOS on x86-64 and ARM64.
+To run from a local checkout, use `nix run . --` with the same arguments.
+
 Use the Nix shell, or a compatible Rust toolchain (the pinned shell supplies
 Rust 1.91.1). Start the adapter locally, pointing it at your Hydra node:
 

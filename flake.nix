@@ -1,13 +1,42 @@
 {
-  description = "Rust development environment for hydra-adapter";
+  description = "Hydra adapter service and Rust development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = { nixpkgs, ... }:
+  outputs = { self, nixpkgs, ... }:
     let
       systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
     in
     {
+      packages = nixpkgs.lib.genAttrs systems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+        in
+        rec {
+          hydra-adapter = pkgs.rustPlatform.buildRustPackage {
+            pname = manifest.package.name;
+            version = manifest.package.version;
+            src = pkgs.lib.cleanSource ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.cmake ];
+            dontUseCmakeConfigure = true;
+
+            meta = {
+              description = "Connect AI agents to Cardano Hydra through A2A";
+              homepage = manifest.package.repository;
+              license = pkgs.lib.licenses.asl20;
+              mainProgram = "server";
+              platforms = systems;
+            };
+          };
+          default = hydra-adapter;
+        });
+
+      checks = nixpkgs.lib.genAttrs systems (system: {
+        default = self.packages.${system}.default;
+      });
+
       devShells = nixpkgs.lib.genAttrs systems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
