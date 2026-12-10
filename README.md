@@ -53,7 +53,7 @@ temporary context; it does not undo a transaction already submitted to Hydra.
 
 - [x] Query Head state, UTxOs, and protocol parameters.
 - [x] Submit signed Hydra transactions.
-- [ ] Observe transaction confirmation through HTTP.
+- [x] Observe transaction confirmation through HTTP.
 - [ ] Expose A2A communication over HTTP with SSE progress updates.
 - [ ] Manage agent access and trade tasks in memory.
 - [ ] Support deposits into an existing Hydra Head.

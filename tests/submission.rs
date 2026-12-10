@@ -404,6 +404,67 @@ async fn snapshot_confirmation_arrives_before_http_response() {
 }
 
 #[tokio::test]
+async fn stream_reports_snapshot_confirmation() {
+    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    *mock.reply.lock().unwrap() = Reply {
+        delay: Duration::from_secs(10),
+        ..Reply::json(202, json!({"tag":"SubmitTxSubmitted"}))
+    };
+    let observed = serve_scripted(
+        &upstream,
+        &mock,
+        ObserverScript {
+            events: vec![text(confirmed_snapshot(9007199254740993))],
+            ..Default::default()
+        },
+    )
+    .await;
+    let client = HydraClient::with_options(
+        HydraConfig {
+            node_url: format!("{}/prefix", observed.url),
+        },
+        HttpOptions::default(),
+    )
+    .unwrap();
+    let app = serve(server::router(client)).await;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let response = http
+        .post(format!("{}/v1/transactions/stream", app.url))
+        .json(&request())
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+
+    // The snapshot completes the stream before the delayed submission reply.
+    let body = response.text().await.unwrap();
+    assert!(body.ends_with("\n\n"), "incomplete SSE event: {body:?}");
+    let events: Vec<_> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("event:"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(events, ["outcome"]);
+    let data: Vec<_> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .collect();
+    assert_eq!(data.len(), 1, "expected one outcome: {body:?}");
+    let outcome: Value = serde_json::from_str(data[0]).unwrap();
+    assert_eq!(outcome["status"], "confirmed");
+    assert_eq!(outcome["snapshotNumber"], "9007199254740993");
+    assert_eq!(outcome["txId"], fixture()["txId"]);
+    assert_eq!(outcome["headId"], "ab".repeat(28));
+    assert_eq!(post_count(&mock), 1);
+}
+
+#[tokio::test]
 async fn unrelated_updates_do_not_finish_confirmation_wait() {
     let (mock, upstream, _app) = setup(HttpOptions::default()).await;
     let mut wrong_head_snapshot = confirmed_snapshot(7);

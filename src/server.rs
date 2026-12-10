@@ -8,11 +8,15 @@ use axum::{
     },
     http::{StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
     routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::time::Duration;
 
 pub fn router(client: HydraClient) -> Router {
     Router::new()
@@ -23,6 +27,12 @@ pub fn router(client: HydraClient) -> Router {
         .route(
             "/v1/transactions",
             post(submit).layer(DefaultBodyLimit::max(
+                crate::submission::MAX_SUBMISSION_BODY_BYTES,
+            )),
+        )
+        .route(
+            "/v1/transactions/stream",
+            post(submit_stream).layer(DefaultBodyLimit::max(
                 crate::submission::MAX_SUBMISSION_BODY_BYTES,
             )),
         )
@@ -39,6 +49,7 @@ pub fn router(client: HydraClient) -> Router {
         .with_state(client)
         .layer(middleware::from_fn(no_cache))
 }
+
 async fn no_cache(request: axum::extract::Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response
@@ -46,20 +57,24 @@ async fn no_cache(request: axum::extract::Request, next: Next) -> Response {
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoQuery {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Filters {
     address: Option<String>,
     asset: Option<String>,
 }
+
 fn query<T>(result: Result<Query<T>, QueryRejection>) -> Result<T, QueryError> {
     result
         .map(|Query(value)| value)
         .map_err(|_| QueryError::InvalidQuery("invalid or unsupported query parameters".into()))
 }
+
 async fn head(
     State(client): State<HydraClient>,
     params: Result<Query<NoQuery>, QueryRejection>,
@@ -67,6 +82,7 @@ async fn head(
     query(params)?;
     client.head().await.map(Json)
 }
+
 async fn utxos(
     State(client): State<HydraClient>,
     params: Result<Query<Filters>, QueryRejection>,
@@ -75,6 +91,7 @@ async fn utxos(
     let filter = UtxoFilter::new(params.address.as_deref(), params.asset.as_deref())?;
     client.utxos(&filter).await.map(Json)
 }
+
 async fn parameters(
     State(client): State<HydraClient>,
     params: Result<Query<NoQuery>, QueryRejection>,
@@ -82,6 +99,7 @@ async fn parameters(
     query(params)?;
     client.protocol_parameters().await.map(Json)
 }
+
 impl IntoResponse for QueryError {
     fn into_response(self) -> Response {
         let status = match self {
@@ -111,6 +129,7 @@ impl IntoResponse for QueryError {
         (status, Json(response)).into_response()
     }
 }
+
 fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
@@ -155,6 +174,53 @@ async fn submit(
         Err(error) => error.into_response(),
     }
 }
+
+async fn submit_stream(
+    State(client): State<HydraClient>,
+    params: Result<Query<NoQuery>, QueryRejection>,
+    body: Result<Json<crate::SubmissionRequest>, JsonRejection>,
+) -> Response {
+    if let Err(error) = query(params) {
+        return error.into_response();
+    }
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(error) => {
+            let (status, code, message) = match error.status() {
+                StatusCode::PAYLOAD_TOO_LARGE => (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request_too_large",
+                    "transaction request exceeds 1049600 bytes",
+                ),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "unsupported_media_type",
+                    "expected application/json",
+                ),
+                _ => (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "expected headId and cborHex in a JSON object",
+                ),
+            };
+            return error_response(status, code, message);
+        }
+    };
+    let events = futures_util::stream::once(async move {
+        let result = client
+            .submit_transaction_and_wait(&request, Duration::from_secs(30))
+            .await;
+        match result {
+            Ok(outcome) => outcome_event(&outcome),
+            Err(error) => error_event(&error),
+        }
+    });
+
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
 impl IntoResponse for crate::SubmissionOutcome {
     fn into_response(self) -> Response {
         use crate::{SubmissionOutcome as Outcome, SubmissionUncertainty as Reason};
@@ -175,4 +241,14 @@ impl IntoResponse for crate::SubmissionOutcome {
         };
         (status, Json(self)).into_response()
     }
+}
+
+fn outcome_event(outcome: &crate::SubmissionOutcome) -> Result<Event, axum::Error> {
+    Event::default().event("outcome").json_data(outcome)
+}
+
+fn error_event(error: &QueryError) -> Result<Event, axum::Error> {
+    Event::default()
+        .event("error")
+        .json_data(json!({"code": error.code(), "message": error.to_string()}))
 }
