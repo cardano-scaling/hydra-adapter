@@ -8,40 +8,59 @@ submission, and reporting transaction outcomes to agents.
 
 The current implementation queries hydra-node on demand and exposes an HTTP API
 for Head state, UTxOs, protocol parameters, and signed transaction submission.
-A reusable Rust client powers the server. Agent communication and waiting for
-snapshot confirmation are planned; the default build currently has no background
-polling or WebSocket connection.
+A reusable Rust client powers the server and supports bounded confirmation
+waiting through a WebSocket connection to hydra-node. The current HTTP submission
+route returns hydra-node's submission result without invoking that additional
+observer. A2A requests and streamed task updates are not implemented yet.
 
-The first use case is agents buying API access through atomic swaps. The trading
-adapter builds the transaction; a separate signing component authorizes it.
-See the [commerce proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badbb071eb2f37990).
-Transaction construction, signing and key custody, API credential issuance, and
-Head administration belong to the respective trading, signing, gateway, and
-operator components. This service currently reports the outcome returned during
-submission; observing subsequent snapshot confirmation is the next step.
+The first target is a simple token swap between two user-controlled AI agents
+using one shared service and the same existing Hydra Head. The service runs no
+AI model: users' instructions determine whether their agents act as buyers or
+sellers. Users retain their wallet keys and approve transaction signatures.
+See the [end-to-end proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badbb071eb2f37990).
 
 ## Agent communication and workflow
 
-The planned agent interface will receive agent requests, expose Hydra operations,
-and return structured results that agents can use to continue a trade. Designing
-and implementing that communication layer belongs in this repository. Its
-protocol and agent framework integration have not yet been selected.
+The planned interface uses A2A over HTTP, with Server-Sent Events (SSE) for task
+updates. User agents call it directly through their existing HTTP tools, guided
+by a Hydra agent skill kept in this repository. No separate client program is
+required. A2A carries requests and updates; the service implements the trading
+rules and keeps the Hydra connection internal.
 
-The intended commerce workflow is:
+The intended workflow is:
 
-1. An agent requests Head information, UTxOs, and ledger parameters through this
-   service.
-2. The trading component constructs the agreed transaction, and the signing
-   component authorizes and signs it.
-3. This service submits the signed L2 transaction and reports its outcome to the
-   agent, including snapshot confirmation when observed.
-4. The gateway verifies the confirmed payment and trade conditions before granting
-   API access.
+1. Sellers deposit tokens and any required ADA; buyers deposit ADA into the same
+   Head. The service supplies deposit transaction CBOR for users to sign, submits
+   the signed deposit to Cardano L1, and waits until the funds are spendable in
+   the Head. Users with sufficient Head funds can skip another deposit.
+2. The seller publishes an offer. The buyer browses offers and instructs their
+   agent which token to buy and within which quantity and spending limits.
+   Deposited assets are not automatically offers for sale.
+3. The agents agree on terms. The service checks available UTxOs and builds one
+   exchange transaction using existing Rust Cardano transaction-building tools.
+4. Both users review and sign the same transaction with their wallets, returning
+   signatures or signed CBOR through their agents.
+5. The service submits the fully signed transaction to Hydra L2, observes
+   confirmation through its internal WebSocket, and reports the outcome to both
+   agents through A2A HTTP/SSE.
 
-Next milestones are to observe confirmation by matching the Head and transaction
-ID in `SnapshotConfirmed`, then add agent communication and demonstrate the full
-workflow. The current HTTP API provides the Hydra operations for that work;
-the complete agent-to-agent commerce workflow is not implemented yet.
+For this prototype, trade and task state stays in memory and the service is
+expected to remain online. Persistence, restart recovery, auctions, a dedicated
+client program, and a full website are outside the initial scope. A restart loses
+temporary context; it does not undo a transaction already submitted to Hydra.
+
+## Implementation checklist
+
+- [x] Query Head state, UTxOs, and protocol parameters.
+- [x] Submit signed Hydra transactions.
+- [ ] Observe transaction confirmation through HTTP.
+- [ ] Expose A2A communication over HTTP with SSE progress updates.
+- [ ] Manage agent access and trade tasks in memory.
+- [ ] Support deposits into an existing Hydra Head.
+- [ ] Let sellers publish offers and buyers agree on trades.
+- [ ] Build swap transactions and coordinate wallet signing.
+- [ ] Report trade outcomes to both agents.
+- [ ] Provide a Hydra agent skill and test the complete two-agent workflow.
 
 ## Run the server
 
@@ -135,6 +154,12 @@ Use `submit_transaction(&SubmissionRequest { head_id, cbor_hex }).await` for
 signed submission. Request/preflight errors return `Err(QueryError)`; attempted
 submissions return `Ok(SubmissionOutcome)`, including uncertain outcomes.
 
+Use `submit_transaction_and_wait(&request, confirmation_timeout).await` to
+establish a ready WebSocket observer before submitting once, then wait for a
+matching confirmation or another outcome. The confirmation timeout bounds the
+observation period; setup and the HTTP request have their own timeouts. This
+method is available in the library but is not wired into the HTTP server yet.
+
 The executable example requests all three information resources:
 
 ```sh
@@ -163,14 +188,17 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-CI checks formatting, strict Clippy, and tests. Tests start local HTTP servers;
-they never require a live node. HTTP tests exercise fresh
+CI checks formatting, strict Clippy, and tests. Tests start local HTTP and
+WebSocket servers; they never require a live node. HTTP tests exercise fresh
 queries, all Head states, filtering, exact values, datum/script preservation,
 expected-Head preflights, errors, timeouts, and recovery.
 Submission tests use local mocks for all outcomes, malformed requests, Head
 checks, size limits, and uncertain delivery without retries or redirects.
+Confirmation tests cover event matching, readiness, observation deadlines, and
+interaction between WebSocket evidence and the HTTP submission response.
 
 Main modules: client (upstream HTTP), information (query response mapping),
-submission (transaction validation and outcomes), server
-(HTTP routes), utxo (Hydra/Pallas decoding), and types (Cardano identifiers).
+submission (transaction validation and outcomes), confirmation (WebSocket
+observation), server (HTTP routes), utxo (Hydra/Pallas decoding), and types
+(Cardano identifiers).
 The server executable lives in src/bin.
