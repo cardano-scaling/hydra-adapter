@@ -34,3 +34,28 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --locked
+
+  nix:
+    name: Linux Nix package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Build and test in the Nix sandbox
+        run: nix build .#default --print-build-logs --option sandbox true
+      - name: Start the packaged server
+        run: |
+          env -u SSL_CERT_FILE -u SSL_CERT_DIR -u NIX_SSL_CERT_FILE \
+            ./result/bin/server \
+            --node-url http://127.0.0.1:1 \
+            --listen 127.0.0.1:18080 \
+            --a2a-url http://127.0.0.1:18080 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl --fail --retry 20 --retry-connrefused --retry-delay 1 --max-time 2 \
+            http://127.0.0.1:18080/.well-known/agent-card.json

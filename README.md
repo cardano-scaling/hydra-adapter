@@ -85,6 +85,9 @@ This starts a local adapter connected to a Hydra node on your machine. Set
 dependencies. The flake provides packages for Linux and macOS on x86-64 and ARM64.
 To run from a local checkout, use `nix run . --` with the same arguments.
 
+The Nix package supplies CA certificates for the build tests and the Linux
+executable. On Linux, set `SSL_CERT_FILE` to use a custom CA bundle.
+
 Use the Nix shell, or a compatible Rust toolchain (the pinned shell supplies
 Rust 1.91.1). Start the adapter locally, pointing it at your Hydra node:
 
@@ -208,7 +211,9 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-CI checks formatting, strict Clippy, and tests. Tests start local HTTP and
+CI checks formatting, strict Clippy, and tests. A separate Linux job builds and
+tests the Nix package in its sandbox, then checks that the packaged server starts.
+Tests start local HTTP and
 WebSocket servers; they never require a live node. Client tests exercise fresh
 queries, all Head states, filtering, exact values, datum/script preservation,
 expected-Head preflights, errors, timeouts, and recovery.

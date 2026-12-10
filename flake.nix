@@ -19,8 +19,16 @@
             version = manifest.package.version;
             src = pkgs.lib.cleanSource ./.;
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = [ pkgs.cmake ];
+            nativeBuildInputs = [ pkgs.cmake ]
+              ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
             dontUseCmakeConfigure = true;
+
+            # Reqwest initializes its Linux trust store even for HTTP URLs.
+            env.SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+            postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              wrapProgram "$out/bin/server" \
+                --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            '';
 
             meta = {
               description = "Connect AI agents to Cardano Hydra through A2A";
