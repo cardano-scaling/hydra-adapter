@@ -7,8 +7,6 @@ use serde_json::Value;
 
 // Adapter resource cap; Hydra enforces the Head's separate ledger maxTxSize.
 const MAX_TRANSACTION_BYTES: usize = 512 * 1024;
-// Two hex characters per byte, plus 1 KiB for JSON fields and whitespace.
-pub const MAX_SUBMISSION_BODY_BYTES: usize = MAX_TRANSACTION_BYTES * 2 + 1024;
 
 /// The caller supplies a fully signed Conway transaction and its intended Head.
 #[derive(Debug, Deserialize)]

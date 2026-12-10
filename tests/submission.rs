@@ -5,7 +5,7 @@ use axum::{
     response::Response,
 };
 use futures_util::{SinkExt, StreamExt};
-use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, QueryError, server};
+use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, QueryError, SubmissionRequest};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
@@ -24,12 +24,15 @@ use tokio_tungstenite::{
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/http/transaction.json")).unwrap()
 }
+
 fn request() -> Value {
     json!({"headId":"ab".repeat(28), "cborHex":fixture()["cborHex"]})
 }
+
 fn open_head() -> Value {
     json!({"tag":"Open", "contents":{"headId":"ab".repeat(28)}})
 }
+
 #[derive(Clone)]
 struct Reply {
     status: u16,
@@ -47,6 +50,7 @@ impl Reply {
         }
     }
 }
+
 #[derive(Clone)]
 struct Mock {
     head: Arc<Mutex<Reply>>,
@@ -63,6 +67,7 @@ impl Drop for Running {
         self.task.abort();
     }
 }
+
 async fn serve(app: Router) -> Running {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -71,6 +76,7 @@ async fn serve(app: Router) -> Running {
     });
     Running { url, task }
 }
+
 async fn handler(State(mock): State<Mock>, request: Request) -> Response {
     let method = request.method().to_string();
     let path = request.uri().path().to_owned();
@@ -113,7 +119,8 @@ async fn handler(State(mock): State<Mock>, request: Request) -> Response {
         .body(body)
         .unwrap()
 }
-async fn setup(options: HttpOptions) -> (Mock, Running, Running) {
+
+async fn setup(options: HttpOptions) -> (Mock, Running, HydraClient) {
     let mock = Mock {
         head: Arc::new(Mutex::new(Reply::json(200, open_head()))),
         reply: Arc::new(Mutex::new(Reply::json(
@@ -131,19 +138,17 @@ async fn setup(options: HttpOptions) -> (Mock, Running, Running) {
         options,
     )
     .unwrap();
-    let app = serve(server::router(client)).await;
-    (mock, upstream, app)
+    (mock, upstream, client)
 }
-async fn post(app: &Running, body: Value) -> (u16, Value) {
-    let response = reqwest::Client::new()
-        .post(format!("{}/v1/transactions", app.url))
-        .json(&body)
-        .send()
+
+async fn submit(client: &HydraClient, body: Value) -> Result<Value, QueryError> {
+    let request = serde_json::from_value(body).unwrap();
+    client
+        .submit_transaction(&request)
         .await
-        .unwrap();
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    (response.status().as_u16(), response.json().await.unwrap())
+        .map(|outcome| serde_json::to_value(outcome).unwrap())
 }
+
 fn post_count(mock: &Mock) -> usize {
     mock.calls
         .lock()
@@ -292,7 +297,7 @@ async fn waiting_submission_finishes_with_pending_or_unknown() {
         (false, false, false),
         (false, false, true),
     ] {
-        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        let (mock, upstream, _client) = setup(HttpOptions::default()).await;
         *mock.reply.lock().unwrap() = if http_accepted {
             Reply::json(
                 202,
@@ -331,7 +336,7 @@ async fn waiting_submission_finishes_with_pending_or_unknown() {
 
 #[tokio::test]
 async fn observer_disconnect_still_allows_http_confirmation() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let (mock, upstream, _client) = setup(HttpOptions::default()).await;
     *mock.reply.lock().unwrap() = Reply {
         delay: Duration::from_millis(200),
         ..Reply::json(200, json!({"tag":"SubmitTxConfirmed", "snapshotNumber":42}))
@@ -379,7 +384,7 @@ async fn observe_result(
 
 #[tokio::test]
 async fn snapshot_confirmation_arrives_before_http_response() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let (mock, upstream, _client) = setup(HttpOptions::default()).await;
     *mock.reply.lock().unwrap() = Reply {
         delay: Duration::from_secs(10),
         ..Reply::json(202, json!({"tag":"SubmitTxSubmitted"}))
@@ -404,69 +409,8 @@ async fn snapshot_confirmation_arrives_before_http_response() {
 }
 
 #[tokio::test]
-async fn stream_reports_snapshot_confirmation() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
-    *mock.reply.lock().unwrap() = Reply {
-        delay: Duration::from_secs(10),
-        ..Reply::json(202, json!({"tag":"SubmitTxSubmitted"}))
-    };
-    let observed = serve_scripted(
-        &upstream,
-        &mock,
-        ObserverScript {
-            events: vec![text(confirmed_snapshot(9007199254740993))],
-            ..Default::default()
-        },
-    )
-    .await;
-    let client = HydraClient::with_options(
-        HydraConfig {
-            node_url: format!("{}/prefix", observed.url),
-        },
-        HttpOptions::default(),
-    )
-    .unwrap();
-    let app = serve(server::router(client)).await;
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .unwrap();
-    let response = http
-        .post(format!("{}/v1/transactions/stream", app.url))
-        .json(&request())
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
-    assert_eq!(response.headers()["cache-control"], "no-store");
-
-    // The snapshot completes the stream before the delayed submission reply.
-    let body = response.text().await.unwrap();
-    assert!(body.ends_with("\n\n"), "incomplete SSE event: {body:?}");
-    let events: Vec<_> = body
-        .lines()
-        .filter_map(|line| line.strip_prefix("event:"))
-        .map(str::trim)
-        .collect();
-    assert_eq!(events, ["outcome"]);
-    let data: Vec<_> = body
-        .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .collect();
-    assert_eq!(data.len(), 1, "expected one outcome: {body:?}");
-    let outcome: Value = serde_json::from_str(data[0]).unwrap();
-    assert_eq!(outcome["status"], "confirmed");
-    assert_eq!(outcome["snapshotNumber"], "9007199254740993");
-    assert_eq!(outcome["txId"], fixture()["txId"]);
-    assert_eq!(outcome["headId"], "ab".repeat(28));
-    assert_eq!(post_count(&mock), 1);
-}
-
-#[tokio::test]
 async fn unrelated_updates_do_not_finish_confirmation_wait() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let (mock, upstream, _client) = setup(HttpOptions::default()).await;
     let mut wrong_head_snapshot = confirmed_snapshot(7);
     wrong_head_snapshot["headId"] = json!("cd".repeat(28));
     let mut wrong_tx_snapshot = confirmed_snapshot(8);
@@ -498,7 +442,7 @@ async fn unrelated_updates_do_not_finish_confirmation_wait() {
 
 #[tokio::test]
 async fn websocket_validation_failure_returns_invalid_outcome() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let (mock, upstream, _client) = setup(HttpOptions::default()).await;
     let observed = serve_scripted(
         &upstream,
         &mock,
@@ -523,7 +467,7 @@ async fn websocket_validation_failure_returns_invalid_outcome() {
 
 #[tokio::test]
 async fn http_timeout_does_not_prevent_later_snapshot_confirmation() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let (mock, upstream, _client) = setup(HttpOptions::default()).await;
     *mock.reply.lock().unwrap() = Reply {
         delay: Duration::from_secs(10),
         ..Reply::json(202, json!({"tag":"SubmitTxSubmitted"}))
@@ -581,7 +525,7 @@ async fn readiness_failures_never_submit_transactions() {
         (Some(Message::Text("{".into())), "invalid_upstream_response"),
         (None, "upstream_timeout"),
     ] {
-        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        let (mock, upstream, _client) = setup(HttpOptions::default()).await;
         let observed = serve_scripted(
             &upstream,
             &mock,
@@ -608,7 +552,7 @@ async fn readiness_failures_never_submit_transactions() {
 
 #[tokio::test]
 async fn zero_confirmation_timeout_makes_no_upstream_requests() {
-    let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+    let (mock, upstream, _client) = setup(HttpOptions::default()).await;
     let error = observe_result(&upstream, HttpOptions::default(), Duration::ZERO)
         .await
         .unwrap_err();
@@ -635,7 +579,7 @@ async fn definitive_http_outcomes_do_not_wait_for_websocket_updates() {
             "rejected",
         ),
     ] {
-        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        let (mock, upstream, _client) = setup(HttpOptions::default()).await;
         *mock.reply.lock().unwrap() = Reply::json(status, response);
         let observed = serve_scripted(&upstream, &mock, ObserverScript::default()).await;
         let outcome = observe_result(&observed, HttpOptions::default(), Duration::from_secs(10))
@@ -652,7 +596,7 @@ async fn malformed_or_oversized_events_preserve_known_acceptance() {
         Message::Text("{".into()),
         Message::Text("x".repeat(2048).into()),
     ] {
-        let (mock, upstream, _app) = setup(HttpOptions::default()).await;
+        let (mock, upstream, _client) = setup(HttpOptions::default()).await;
         let observed = serve_scripted(
             &upstream,
             &mock,
@@ -680,7 +624,7 @@ async fn malformed_or_oversized_events_preserve_known_acceptance() {
 
 #[tokio::test]
 async fn maps_hydra_outcomes_and_forwards_original_transaction_once() {
-    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mock, _upstream, client) = setup(HttpOptions::default()).await;
     let cases = [
         (
             200,
@@ -708,8 +652,7 @@ async fn maps_hydra_outcomes_and_forwards_original_transaction_once() {
     submitted["cborHex"] = json!(submitted["cborHex"].as_str().unwrap().to_uppercase());
     for (index, (status, body, outcome)) in cases.into_iter().enumerate() {
         *mock.reply.lock().unwrap() = Reply::json(status, body.clone());
-        let (actual, result) = post(&app, submitted.clone()).await;
-        assert_eq!(actual, status, "{result}");
+        let result = submit(&client, submitted.clone()).await.unwrap();
         assert_eq!(result["status"], outcome);
         assert_eq!(result["txId"], fixture()["txId"]);
         assert_eq!(result["headId"], submitted["headId"]);
@@ -741,53 +684,61 @@ async fn maps_hydra_outcomes_and_forwards_original_transaction_once() {
 
 #[tokio::test]
 async fn preflight_requires_requested_and_configured_head_to_be_open() {
-    let options = HttpOptions {
+    let (mock, _upstream, client) = setup(HttpOptions {
         expected_head_id: Some(HeadId::try_from("ab".repeat(28)).unwrap()),
         ..Default::default()
-    };
-    let (mock, _upstream, app) = setup(options).await;
+    })
+    .await;
     for state in ["Closed", "FanoutProgress", "Finalized"] {
         *mock.head.lock().unwrap() = Reply::json(
             200,
             json!({"tag":state,"contents":{"headId":"ab".repeat(28),"readyToFanoutSent":true}}),
         );
-        let (status, result) = post(&app, request()).await;
-        assert_eq!(status, 409);
-        assert_eq!(result["error"]["code"], "head_not_open");
-        assert_eq!(result["error"]["actualState"], state);
+        match submit(&client, request()).await.unwrap_err() {
+            QueryError::HeadNotOpen(actual) => assert_eq!(actual, state),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
     for head in [
         json!({"tag":"Idle","contents":{}}),
         json!({"tag":"Open","contents":{"headId":"cd".repeat(28)}}),
     ] {
         *mock.head.lock().unwrap() = Reply::json(200, head);
-        let (status, result) = post(&app, request()).await;
-        assert_eq!(status, 409);
-        assert_eq!(result["error"]["code"], "head_mismatch");
+        assert!(matches!(
+            submit(&client, request()).await,
+            Err(QueryError::HeadMismatch { .. })
+        ));
     }
     *mock.head.lock().unwrap() = Reply::json(200, open_head());
     let mut different = request();
     different["headId"] = json!("cd".repeat(28));
-    assert_eq!(post(&app, different).await.0, 409);
+    assert!(matches!(
+        submit(&client, different).await,
+        Err(QueryError::HeadMismatch { .. })
+    ));
     *mock.head.lock().unwrap() = Reply::json(500, json!("internal upstream error"));
-    assert_eq!(post(&app, request()).await.0, 502);
+    assert!(matches!(
+        submit(&client, request()).await,
+        Err(QueryError::UpstreamStatus(500))
+    ));
     assert_eq!(post_count(&mock), 0);
 }
 
 #[tokio::test]
 async fn request_head_is_required_even_without_global_configuration() {
-    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mock, _upstream, client) = setup(HttpOptions::default()).await;
     let mut different = request();
     different["headId"] = json!("cd".repeat(28));
-    let (status, result) = post(&app, different).await;
-    assert_eq!(status, 409);
-    assert_eq!(result["error"]["code"], "head_mismatch");
+    assert!(matches!(
+        submit(&client, different).await,
+        Err(QueryError::HeadMismatch { .. })
+    ));
     assert_eq!(post_count(&mock), 0);
 }
 
 #[tokio::test]
 async fn malformed_requests_never_reach_hydra() {
-    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mock, _upstream, client) = setup(HttpOptions::default()).await;
     for cbor in [
         "".into(),
         "not hex".into(),
@@ -797,9 +748,10 @@ async fn malformed_requests_never_reach_hydra() {
     ] {
         let mut body = request();
         body["cborHex"] = json!(cbor);
-        let (status, result) = post(&app, body).await;
-        assert_eq!(status, 400);
-        assert_eq!(result["error"]["code"], "invalid_transaction");
+        assert!(matches!(
+            submit(&client, body).await,
+            Err(QueryError::InvalidTransaction(_))
+        ));
     }
     for body in [
         json!({}),
@@ -808,63 +760,30 @@ async fn malformed_requests_never_reach_hydra() {
         json!({"headId":"ab".repeat(28),"cborHex":123}),
         json!({"headId":"ab".repeat(28),"cborHex":fixture()["cborHex"],"unknown":1}),
     ] {
-        let result = post(&app, body).await;
-        assert_eq!(result.0, 400);
-        assert_eq!(result.1["error"]["code"], "invalid_request");
+        assert!(serde_json::from_value::<SubmissionRequest>(body).is_err());
     }
-    let response = reqwest::Client::new()
-        .post(format!("{}/v1/transactions", app.url))
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 415);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["error"]["code"],
-        "unsupported_media_type"
-    );
-    let response = reqwest::Client::new()
-        .post(format!("{}/v1/transactions", app.url))
-        .header("content-type", "application/json")
-        .body(" ".repeat(1024 * 1024 + 1024 + 1))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 413);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["error"]["code"],
-        "request_too_large"
-    );
-    let response = reqwest::Client::new()
-        .post(format!("{}/v1/transactions?retry=true", app.url))
-        .json(&request())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 400);
     assert!(mock.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn transaction_size_cap_leaves_room_for_json_fields() {
-    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+async fn transaction_size_limit_is_enforced_before_submission() {
+    let (mock, _upstream, client) = setup(HttpOptions::default()).await;
     for (bytes, message) in [
         (512 * 1024, "expected a complete Conway transaction in CBOR"),
         (512 * 1024 + 1, "transaction exceeds 512 KiB"),
     ] {
         let body = json!({"headId":"ab".repeat(28),"cborHex":"00".repeat(bytes)});
-        let (status, result) = post(&app, body).await;
-        // Both JSON envelopes fit; CBOR validation or its size cap rejects them.
-        assert_eq!(status, 400);
-        assert_eq!(result["error"]["code"], "invalid_transaction");
-        assert_eq!(result["error"]["message"], message);
+        match submit(&client, body).await.unwrap_err() {
+            QueryError::InvalidTransaction(actual) => assert_eq!(actual, message),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
     assert!(mock.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn incompatible_responses_are_unknown_and_never_retried_or_redirected() {
-    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mock, _upstream, client) = setup(HttpOptions::default()).await;
     let cases = [
         Reply::json(200, json!({"tag":"SubmitTxSubmitted"})),
         Reply::json(200, json!({"tag":"SubmitTxConfirmed","snapshotNumber":-1})),
@@ -882,8 +801,7 @@ async fn incompatible_responses_are_unknown_and_never_retried_or_redirected() {
     ];
     for (index, reply) in cases.into_iter().enumerate() {
         *mock.reply.lock().unwrap() = reply;
-        let (status, result) = post(&app, request()).await;
-        assert_eq!(status, 502, "{result}");
+        let result = submit(&client, request()).await.unwrap();
         assert_eq!(result["status"], "unknown");
         assert_eq!(result["txId"], fixture()["txId"]);
         assert!(!result.to_string().contains("do not forward"));
@@ -893,18 +811,17 @@ async fn incompatible_responses_are_unknown_and_never_retried_or_redirected() {
 
 #[tokio::test]
 async fn timeout_and_connection_loss_after_receipt_are_unknown() {
-    let (mock, _upstream, app) = setup(HttpOptions {
+    let (mock, _upstream, client) = setup(HttpOptions {
         timeout: Duration::from_millis(200),
         ..Default::default()
     })
     .await;
-    for (index, (reply, status, reason)) in [
+    for (index, (reply, reason)) in [
         (
             Reply {
                 delay: Duration::from_millis(600),
                 ..Reply::json(200, json!({"tag":"SubmitTxConfirmed","snapshotNumber":1}))
             },
-            504,
             "timeout",
         ),
         (
@@ -912,7 +829,6 @@ async fn timeout_and_connection_loss_after_receipt_are_unknown() {
                 broken_body: true,
                 ..Reply::json(200, json!(null))
             },
-            503,
             "transport",
         ),
     ]
@@ -920,8 +836,7 @@ async fn timeout_and_connection_loss_after_receipt_are_unknown() {
     .enumerate()
     {
         *mock.reply.lock().unwrap() = reply;
-        let (actual, result) = post(&app, request()).await;
-        assert_eq!(actual, status, "{result}");
+        let result = submit(&client, request()).await.unwrap();
         assert_eq!(result["status"], "unknown");
         assert_eq!(result["reason"], reason);
         assert_eq!(result["txId"], fixture()["txId"]);
@@ -931,7 +846,7 @@ async fn timeout_and_connection_loss_after_receipt_are_unknown() {
 
 #[tokio::test]
 async fn oversized_response_is_unknown_after_a_single_post() {
-    let (mock, _upstream, app) = setup(HttpOptions {
+    let (mock, _upstream, client) = setup(HttpOptions {
         max_response_bytes: 1024,
         ..Default::default()
     })
@@ -940,8 +855,7 @@ async fn oversized_response_is_unknown_after_a_single_post() {
         202,
         json!({"tag":"SubmitTxSubmitted","timeoutMessage":"x".repeat(2048)}),
     );
-    let (status, result) = post(&app, request()).await;
-    assert_eq!(status, 502);
+    let result = submit(&client, request()).await.unwrap();
     assert_eq!(result["status"], "unknown");
     assert_eq!(result["reason"], "responseTooLarge");
     assert_eq!(post_count(&mock), 1);

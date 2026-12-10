@@ -6,12 +6,14 @@ A Rust service connecting AI agents to Cardano Hydra. This repository owns the
 agent communication interface as well as access to Hydra data, transaction
 submission, and reporting transaction outcomes to agents.
 
-The current implementation queries hydra-node on demand and exposes an HTTP API
-for Head state, UTxOs, protocol parameters, and signed transaction submission.
-A reusable Rust client powers the server and supports bounded confirmation
-waiting through a WebSocket connection to hydra-node. The current HTTP submission
-route returns hydra-node's submission result without invoking that additional
-observer. A2A requests and streamed task updates are not implemented yet.
+The public service uses A2A 1.0 over HTTP. Agents can discover the service and
+request the live state of its connected Hydra Head. Only the `head-state`
+operation is enabled today.
+
+Head/UTxO queries, protocol parameters, transaction submission, and WebSocket
+confirmation remain available to the service through its Rust client. They are
+not exposed as separate HTTP routes. Future trade actions will enforce the
+participant's permissions and the current workflow step before using them.
 
 The first target is a simple token swap between two user-controlled AI agents
 using one shared service and the same existing Hydra Head. The service runs no
@@ -21,11 +23,11 @@ See the [end-to-end proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badb
 
 ## Agent communication and workflow
 
-The planned interface uses A2A over HTTP, with Server-Sent Events (SSE) for task
-updates. User agents call it directly through their existing HTTP tools, guided
-by a Hydra agent skill kept in this repository. No separate client program is
-required. A2A carries requests and updates; the service implements the trading
-rules and keeps the Hydra connection internal.
+The interface uses A2A over HTTP; A2A streaming updates and a repository Hydra
+agent skill are planned. User agents can already call the Head-state operation
+through their existing HTTP tools using the instructions below. No separate
+client program is required. The service will enforce trade rules and state
+transitions, with the Hydra connection kept internal.
 
 The intended workflow is:
 
@@ -45,16 +47,22 @@ The intended workflow is:
    agents through A2A HTTP/SSE.
 
 For this prototype, trade and task state stays in memory and the service is
-expected to remain online. Persistence, restart recovery, auctions, a dedicated
+expected to remain online. The trade workflow is not implemented yet.
+Persistence, restart recovery, auctions, a dedicated
 client program, and a full website are outside the initial scope. A restart loses
 temporary context; it does not undo a transaction already submitted to Hydra.
 
 ## Implementation checklist
 
+Query and submission foundations exist internally; the public operation is
+currently Head state.
+
 - [x] Query Head state, UTxOs, and protocol parameters.
 - [x] Submit signed Hydra transactions.
-- [x] Observe transaction confirmation through HTTP.
-- [ ] Expose A2A communication over HTTP with SSE progress updates.
+- [x] Read live Head state through A2A.
+- [x] Restrict public access to supported A2A operations.
+- [ ] Report transaction confirmation through A2A.
+- [ ] Stream workflow progress through A2A.
 - [ ] Manage agent access and trade tasks in memory.
 - [ ] Support deposits into an existing Hydra Head.
 - [ ] Let sellers publish offers and buyers agree on trades.
@@ -65,84 +73,82 @@ temporary context; it does not undo a transaction already submitted to Hydra.
 ## Run the server
 
 Use the Nix shell, or a compatible Rust toolchain (the pinned shell supplies
-Rust 1.91.1). The defaults listen locally, with a ten-second upstream timeout
-and a 32 MiB response limit.
+Rust 1.91.1). Start the adapter locally, pointing it at your Hydra node:
 
 ```sh
 nix develop
-cargo run --locked --bin server -- --node-url http://127.0.0.1:4001
+cargo run --locked --bin server -- \
+  --node-url http://127.0.0.1:4001 \
+  --a2a-url http://127.0.0.1:8080
 ```
 
-All options are available through flags or environment variables:
+`--node-url` is the upstream Hydra node; `--a2a-url` is the adapter address
+advertised to agents. The latter must match the address they can reach. It is
+required; there is no fallback server exposing raw Hydra operations.
 
 | Flag | Environment | Default |
 | --- | --- | --- |
 | --node-url | HYDRA_NODE_URL | Required |
+| --a2a-url | HYDRA_A2A_URL | Required |
 | --listen | HYDRA_LISTEN | 127.0.0.1:8080 |
 | --timeout-ms | HYDRA_TIMEOUT_MS | 10000 |
 | --expected-head-id | HYDRA_EXPECTED_HEAD_ID | No identity preflight |
 | --max-response-bytes | HYDRA_MAX_RESPONSE_BYTES | 33554432 |
 
-The node URL may include a reverse-proxy path prefix. Credentials, queries and
-fragments in that URL are rejected. Invalid configuration fails startup.
-Ctrl-C and SIGTERM stop accepting requests and let in-flight requests finish.
-Submission always checks the request's Head ID, regardless of this optional flag.
+The node URL may include a reverse-proxy path prefix. The A2A URL must use HTTP
+or HTTPS and point to the server root. Credentials, queries and fragments are
+rejected. Ctrl-C and SIGTERM shut down the server.
 
-## Query from an agent or trading component
+## Try it with your local AI
+
+With the adapter running, give Codex or another agent with HTTP tools this prompt:
+
+> Read https://github.com/cardano-scaling/hydra-adapter and its API documentation
+> at https://github.com/cardano-scaling/hydra-adapter/blob/main/docs/api.md.
+> Discover the Agent Card at
+> http://127.0.0.1:8080/.well-known/agent-card.json, then use the advertised A2A
+> HTTP interface to request head-state. Report the actual Head state and ID,
+> or the error returned. Use the adapter's documented workflow only.
+
+The agent must run on a machine that can reach that URL. A remote/cloud agent's
+`127.0.0.1` is not your local machine. A fresh session can use this README without
+installing a separate client or connecting directly to hydra-node.
+
+To try the same request manually:
 
 ```sh
-curl --fail-with-body http://127.0.0.1:8080/health
-curl --fail-with-body http://127.0.0.1:8080/v1/head
-curl --fail-with-body http://127.0.0.1:8080/v1/utxos
-curl --fail-with-body http://127.0.0.1:8080/v1/protocol-parameters
+curl --fail-with-body http://127.0.0.1:8080/.well-known/agent-card.json
+
+curl --fail-with-body http://127.0.0.1:8080/message:send \
+  -H 'Content-Type: application/a2a+json' \
+  -H 'A2A-Version: 1.0' \
+  --data-binary @- <<'JSON'
+{
+  "message": {
+    "messageId": "head-query-1",
+    "role": "ROLE_USER",
+    "parts": [{"data": {"operation": "head-state"}}]
+  }
+}
+JSON
 ```
 
-The health response is `{"status":"ok"}`. An open Head response looks like:
+Use a new `messageId` for each new request. Read the result from
+`message.parts[0].data`, for example:
 
 ```json
 {"state":"Open","headId":"794b024923644b0d4585e37faff69db2aa1ca13a3eb2e97ce5693121","readyToFanout":null}
 ```
 
-Filter UTxOs by address and/or native asset with URL-encoded query parameters:
+This is a fresh observation, not permission to trade. Unknown operations and
+extra command fields are rejected. Direct query, transaction submission, legacy
+SSE, task, and unused SDK routes return `404`. See the [API contract](docs/api.md).
 
-```sh
-curl --fail-with-body --get http://127.0.0.1:8080/v1/utxos \
-  --data-urlencode "address=$BUYER_ADDRESS"
-curl --fail-with-body --get http://127.0.0.1:8080/v1/utxos \
-  --data-urlencode "asset=$POLICY_ID.$ASSET_NAME_HEX"
-```
-
-Set those variables to actual address/asset values. Both filters together mean
-AND. Empty results return `{"utxos":[]}`; an unavailable snapshot is a 404 error.
-See the [complete API contract](docs/api.md) for response fields, numeric encoding,
-errors, Head-state variants, and expected-Head semantics.
-
-Amounts and protocol-parameter numbers are strings so JavaScript clients do not
-lose precision. Datum/script CBOR is preserved. Separate queries are separate
-observations: an expected-Head preflight does not atomically bind a later UTxO
-response to that Head, and querying does not reserve outputs. Consumers must
-check lifecycle state and handle inputs being spent before submission. Upstream
-loss returns an error, never a stale cached response.
-
-## Submit a signed transaction
-
-Send `POST /v1/transactions` with `Content-Type: application/json` and two fields:
-`headId` (the intended 28-byte hex Head ID) and `cborHex` (a complete signed Conway
-transaction encoded as hex). With those fields saved in `submission.json`:
-
-```sh
-curl --fail-with-body http://127.0.0.1:8080/v1/transactions \
-  --json @submission.json
-```
-
-The adapter checks CBOR structure and that the intended Head is currently Open,
-then forwards the original transaction once. It returns `confirmed`, `pending`,
-`invalid`, `rejected`, or `unknown`, with the transaction ID. Pending is not
-confirmation. A timeout or lost response can leave the result unknown even if
-Hydra processed the transaction; do not automatically resubmit it. The Head
-preflight is a separate observation, not an atomic submission guarantee.
-See the [submission contract](docs/api.md#transaction-submission) for limits,
-response fields, and HTTP statuses.
+The current operation is read-only and has no participant authentication.
+Keep the default loopback listener for local testing. Trade authorization and
+state transitions are still planned; generic transaction submission will not be
+an agent operation. Preventing direct access to hydra-node also requires deployment
+network restrictions, which this adapter does not configure.
 
 ## Use the Rust library
 
@@ -158,7 +164,8 @@ Use `submit_transaction_and_wait(&request, confirmation_timeout).await` to
 establish a ready WebSocket observer before submitting once, then wait for a
 matching confirmation or another outcome. The confirmation timeout bounds the
 observation period; setup and the HTTP request have their own timeouts. This
-method is available in the library but is not wired into the HTTP server yet.
+method remains internal. The previous raw transaction HTTP/SSE routes have been
+removed; confirmation will be integrated with the future A2A trade workflow.
 
 The executable example requests all three information resources:
 
@@ -189,16 +196,18 @@ cargo test --locked
 ```
 
 CI checks formatting, strict Clippy, and tests. Tests start local HTTP and
-WebSocket servers; they never require a live node. HTTP tests exercise fresh
+WebSocket servers; they never require a live node. Client tests exercise fresh
 queries, all Head states, filtering, exact values, datum/script preservation,
 expected-Head preflights, errors, timeouts, and recovery.
 Submission tests use local mocks for all outcomes, malformed requests, Head
 checks, size limits, and uncertain delivery without retries or redirects.
 Confirmation tests cover event matching, readiness, observation deadlines, and
-interaction between WebSocket evidence and the HTTP submission response.
+interaction between WebSocket evidence and the HTTP submission response. A2A
+tests cover discovery, live queries against local mocks, rejected operations,
+upstream failures, CLI validation, and blocked routes.
 
 Main modules: client (upstream HTTP), information (query response mapping),
 submission (transaction validation and outcomes), confirmation (WebSocket
-observation), server (HTTP routes), utxo (Hydra/Pallas decoding), and types
-(Cardano identifiers).
+observation), agent_api (A2A operations), server (public route boundary), utxo
+(Hydra/Pallas decoding), and types (Cardano identifiers).
 The server executable lives in src/bin.

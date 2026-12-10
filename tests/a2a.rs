@@ -1,0 +1,417 @@
+use axum::{Router, body::Body, extract::State, response::Response, routing::get};
+use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, server};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{net::TcpListener, task::JoinHandle};
+
+#[derive(Clone)]
+struct Reply {
+    status: u16,
+    body: String,
+    delay: Duration,
+}
+
+impl Reply {
+    fn json(value: Value) -> Self {
+        Self {
+            status: 200,
+            body: value.to_string(),
+            delay: Duration::ZERO,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Mock {
+    reply: Arc<Mutex<Reply>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Mock {
+    fn set(&self, reply: Reply) {
+        *self.reply.lock().unwrap() = reply;
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+struct Running {
+    url: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve(app: Router) -> Running {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Running { url, task }
+}
+
+async fn head(State(mock): State<Mock>) -> Response {
+    mock.calls.fetch_add(1, Ordering::SeqCst);
+    let reply = mock.reply.lock().unwrap().clone();
+    tokio::time::sleep(reply.delay).await;
+    Response::builder()
+        .status(reply.status)
+        .header("content-type", "application/json")
+        .body(Body::from(reply.body))
+        .unwrap()
+}
+
+fn open_head() -> Value {
+    json!({"tag":"Open", "contents":{"headId":"ab".repeat(28)}})
+}
+
+async fn setup(options: HttpOptions) -> (Mock, Running, Running) {
+    let mock = Mock {
+        reply: Arc::new(Mutex::new(Reply::json(open_head()))),
+        calls: Arc::default(),
+    };
+    let upstream = serve(
+        Router::new()
+            .route("/head", get(head))
+            .fallback(head)
+            .with_state(mock.clone()),
+    )
+    .await;
+    let client = HydraClient::with_options(
+        HydraConfig {
+            node_url: upstream.url.clone(),
+        },
+        options,
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = server::router_with_a2a(client, &url);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (mock, upstream, Running { url, task })
+}
+
+fn request() -> Value {
+    json!({"message": {
+        "messageId":"head-request", "contextId":"head-conversation", "role":"ROLE_USER",
+        "parts":[{"data":{"operation":"head-state"}}]
+    }})
+}
+
+async fn send(app: &Running, body: &Value) -> (StatusCode, Value) {
+    let response = Client::new()
+        .post(format!("{}/message:send", app.url))
+        .header("content-type", "application/a2a+json")
+        .header("A2A-Version", "1.0")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body = response.json().await.unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn discovery_and_fresh_head_queries_use_a2a_messages() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let response = Client::new()
+        .get(format!("{}/.well-known/agent-card.json", app.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(
+        response.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("max-age")
+    );
+    let card: Value = response.json().await.unwrap();
+    assert_eq!(card["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(card["skills"][0]["id"], "head-state");
+    assert_eq!(
+        card["supportedInterfaces"][0]["url"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches('/'),
+        app.url
+    );
+    assert_eq!(
+        card["supportedInterfaces"][0]["protocolBinding"],
+        "HTTP+JSON"
+    );
+    assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
+    assert_ne!(card["capabilities"]["streaming"], true);
+    assert_eq!(mock.calls(), 0);
+
+    let heads: Value = serde_json::from_str(include_str!("fixtures/http/heads.json")).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for (state, wire) in heads.as_object().unwrap() {
+        mock.set(Reply::json(wire.clone()));
+        let (status, body) = send(&app, &request()).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.get("task").is_none());
+        let message = &body["message"];
+        assert_eq!(message["role"], "ROLE_AGENT");
+        assert_eq!(message["contextId"], "head-conversation");
+        assert!(ids.insert(message["messageId"].as_str().unwrap().to_owned()));
+        assert_eq!(message["parts"].as_array().unwrap().len(), 1);
+        let data = &message["parts"][0]["data"];
+        assert_eq!(data["state"], *state);
+        assert_eq!(data["headId"], wire["contents"]["headId"]);
+        assert_eq!(data["readyToFanout"], wire["contents"]["readyToFanoutSent"]);
+    }
+    assert_eq!(mock.calls(), heads.as_object().unwrap().len());
+}
+
+#[tokio::test]
+async fn only_discovery_and_message_send_are_public() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    for path in [
+        "/health",
+        "/v1/head",
+        "/v1/utxos",
+        "/v1/protocol-parameters",
+        "/v1/transactions",
+        "/v1/transactions/stream",
+        "/transaction",
+        "/head",
+        "/message/send",
+        "/message:stream",
+        "/message/stream",
+        "/tasks",
+        "/tasks/any",
+        "/tasks/any:cancel",
+        "/tasks/any:subscribe",
+        "/tasks/any/cancel",
+        "/tasks/any/subscribe",
+        "/extendedAgentCard",
+        "/agent-card/extended",
+        "/tasks/any/pushNotificationConfigs",
+        "/tasks/any/push-configs",
+        "/tenant/message:send",
+        "/tenant/tasks",
+        "/tenant/message:stream",
+        "/tenant/extendedAgentCard",
+        "/%6dessage:send",
+    ] {
+        for method in [Method::GET, Method::POST] {
+            let response = Client::new()
+                .request(method.clone(), format!("{}{path}", app.url))
+                .json(&request())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{method} {path}");
+        }
+    }
+    for (method, path) in [
+        (Method::GET, "/message:send"),
+        (Method::POST, "/.well-known/agent-card.json"),
+    ] {
+        assert_eq!(
+            Client::new()
+                .request(method, format!("{}{path}", app.url))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            405
+        );
+    }
+    assert_eq!(mock.calls(), 0);
+}
+
+#[tokio::test]
+async fn invalid_operations_and_messages_never_contact_hydra() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    for parts in [
+        json!([]),
+        json!([{"text":"head-state"}]),
+        json!([{"data":{"operation":"head-state"}}, {"data":{"operation":"head-state"}}]),
+        json!([{"data":{}}]),
+        json!([{"data":{"operation":"submit-transaction","cborHex":"00"}}]),
+        json!([{"data":{"operation":"utxos"}}]),
+        json!([{"data":{"operation":"head-state","cborHex":"00"}}]),
+        json!([{"data":{"operation":"head-state","nodeUrl":"http://untrusted"}}]),
+        json!([{"data":{"operation":123}}]),
+        json!([{"data":{"operation":"head-state"},"mediaType":"text/plain"}]),
+    ] {
+        let mut body = request();
+        body["message"]["parts"] = parts;
+        let (status, error) = send(&app, &body).await;
+        assert!(status.is_client_error(), "{body}: {status} {error}");
+        assert!(error.get("error").is_some());
+    }
+    let mut body = request();
+    body["message"]["role"] = json!("ROLE_AGENT");
+    assert!(send(&app, &body).await.0.is_client_error());
+    assert!(send(&app, &json!({})).await.0.is_client_error());
+    assert_eq!(mock.calls(), 0);
+}
+
+#[tokio::test]
+async fn protocol_errors_and_queries_do_not_execute_operations() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    for (path, body, version) in [
+        ("/message:send", "{".to_owned(), "1.0"),
+        ("/message:send", request().to_string(), "99.0"),
+        (
+            "/message:send?operation=submit",
+            request().to_string(),
+            "1.0",
+        ),
+    ] {
+        let response = Client::new()
+            .post(format!("{}{path}", app.url))
+            .header("content-type", "application/a2a+json")
+            .header("A2A-Version", version)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_client_error(),
+            "{path}: {}",
+            response.status()
+        );
+    }
+    assert_eq!(mock.calls(), 0);
+}
+
+#[tokio::test]
+async fn upstream_errors_are_a2a_errors_and_recovery_is_fresh() {
+    let (mock, upstream, app) = setup(HttpOptions {
+        timeout: Duration::from_millis(100),
+        max_response_bytes: 1024,
+        ..Default::default()
+    })
+    .await;
+    for reply in [
+        Reply {
+            status: 500,
+            body: "private node diagnostic".into(),
+            delay: Duration::ZERO,
+        },
+        Reply {
+            status: 200,
+            body: "private invalid JSON".into(),
+            delay: Duration::ZERO,
+        },
+        Reply::json(json!({"tag":"FutureState","private":"secret"})),
+        Reply::json(json!({"tag":"Open","contents":{}})),
+        Reply::json(json!({"padding":"x".repeat(2048)})),
+        Reply {
+            delay: Duration::from_millis(400),
+            ..Reply::json(open_head())
+        },
+    ] {
+        mock.set(reply);
+        let (status, body) = send(&app, &request()).await;
+        assert!(status.is_server_error(), "{status} {body}");
+        assert!(body.get("message").is_none());
+        assert!(body.get("error").is_some());
+        assert!(!body.to_string().contains("private"));
+        mock.set(Reply::json(open_head()));
+        assert_eq!(send(&app, &request()).await.0, 200);
+    }
+    upstream.task.abort();
+    tokio::task::yield_now().await;
+    assert!(send(&app, &request()).await.0.is_server_error());
+}
+
+#[tokio::test]
+async fn expected_head_mismatch_is_not_reported_as_success() {
+    let (_mock, _upstream, app) = setup(HttpOptions {
+        expected_head_id: Some(HeadId::try_from("cd".repeat(28)).unwrap()),
+        ..Default::default()
+    })
+    .await;
+    let (status, body) = send(&app, &request()).await;
+    assert!(status.is_server_error());
+    assert!(body.get("message").is_none());
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not match")
+    );
+}
+
+#[test]
+fn cli_requires_agent_endpoint_and_rejects_invalid_configuration() {
+    for (extra, expected) in [
+        (vec![], "--a2a-url"),
+        (vec!["--a2a-url", "ftp://localhost"], "scheme"),
+        (
+            vec!["--a2a-url", "http://user:pass@localhost"],
+            "credentials",
+        ),
+        (vec!["--a2a-url", "http://localhost/?x=1"], "server root"),
+        (
+            vec!["--a2a-url", "http://localhost/#fragment"],
+            "server root",
+        ),
+        (vec!["--a2a-url", "http://localhost/custom"], "server root"),
+        (
+            vec!["--a2a-url", "http://localhost", "--timeout-ms", "0"],
+            "timeout-ms",
+        ),
+        (
+            vec!["--a2a-url", "http://localhost", "--expected-head-id", "bad"],
+            "Error",
+        ),
+        (
+            vec!["--a2a-url", "http://localhost", "--max-response-bytes", "0"],
+            "positive",
+        ),
+    ] {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server"))
+            .env_remove("HYDRA_A2A_URL")
+            .env_remove("HYDRA_EXPECTED_HEAD_ID")
+            .env_remove("HYDRA_TIMEOUT_MS")
+            .env_remove("HYDRA_MAX_RESPONSE_BYTES")
+            .args([
+                "--node-url",
+                "http://127.0.0.1:1",
+                "--listen",
+                "127.0.0.1:0",
+            ])
+            .args(extra)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("invalid configuration started the server instead of reporting {expected}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(stderr.contains(expected), "expected {expected}: {stderr}");
+        assert!(!stderr.contains("listening"));
+    }
+}

@@ -3,10 +3,7 @@ use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, server};
 use std::{net::SocketAddr, time::Duration};
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Query Hydra information and submit signed transactions over HTTP"
-)]
+#[command(version, about = "Serve the Hydra agent workflow over A2A HTTP")]
 struct Args {
     #[arg(long, env = "HYDRA_NODE_URL")]
     node_url: String,
@@ -19,8 +16,9 @@ struct Args {
     #[arg(long, env = "HYDRA_MAX_RESPONSE_BYTES", default_value = "33554432")]
     max_response_bytes: usize,
     #[arg(long, env = "HYDRA_A2A_URL", value_parser= parse_a2a_url)]
-    a2a_url: Option<url::Url>,
+    a2a_url: url::Url,
 }
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -36,11 +34,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
-    eprintln!("Hydra API listening on {}", listener.local_addr()?);
-    let app = match args.a2a_url {
-        Some(url) => server::router_with_a2a(client, url.as_str()),
-        None => server::router(client),
-    };
+    eprintln!("Hydra A2A listening on {}", listener.local_addr()?);
+    let app = server::router_with_a2a(client, args.a2a_url.as_str());
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;
