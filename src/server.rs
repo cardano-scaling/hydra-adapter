@@ -1,5 +1,8 @@
 //! Thin HTTP routes over the Hydra query and submission client.
-use crate::{HydraClient, QueryError, UtxoFilter, agent_api::discovery_router};
+use crate::{
+    HydraClient, QueryError, UtxoFilter,
+    agent_api::{discovery_router, request_router},
+};
 use axum::{
     Json, Router,
     extract::{
@@ -51,7 +54,9 @@ pub fn router(client: HydraClient) -> Router {
 }
 
 pub fn router_with_a2a(client: HydraClient, endpoint_url: &str) -> Router {
-    router(client).merge(discovery_router(endpoint_url))
+    router(client.clone())
+        .merge(discovery_router(endpoint_url))
+        .merge(request_router(client))
 }
 
 async fn no_cache(request: axum::extract::Request, next: Next) -> Response {
