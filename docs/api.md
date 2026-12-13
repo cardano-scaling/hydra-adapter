@@ -1,7 +1,9 @@
 # Agent API
 
 The public API is a restricted A2A 1.0 HTTP+JSON interface. It supports one
-application operation: `head-state`. Hydra access happens through internal Rust
+always-available application operation: `head-state`. When started with
+`--signing-request`, it also supports `signing-status` for the operator-prepared
+transaction. Hydra access happens through internal Rust
 methods. There is no public raw-node proxy or generic transaction submission.
 
 ## Public surface
@@ -11,7 +13,7 @@ methods. There is no public raw-node proxy or generic transaction submission.
 | GET (or HEAD) | `/.well-known/agent-card.json` | Discover the service and its Head-state skill |
 | POST | `/message:send` | Execute an approved application operation |
 
-All other paths return `404`, including `/health`, `/v1/*`, `/message:stream`,
+With signing disabled, all other paths return `404`, including `/health`, `/v1/*`, `/message:stream`,
 `/message/send`, task/push routes, and tenant-prefixed SDK routes. Wrong methods
 on supported paths return `405` with `Allow`. Query parameters return `400`;
 send protocol version information in the `A2A-Version` header.
@@ -101,14 +103,13 @@ no automatic retries of this operation in the adapter.
 
 ## Workflow boundary
 
-Only the explicitly permitted Head-state operation is available in this first
-milestone. UTxO queries, protocol parameters, transaction submission and snapshot
+Without a signing manifest, only the Head-state operation is available. UTxO queries, protocol parameters, transaction submission and snapshot
 confirmation remain internal Rust capabilities. Future A2A trade operations must
 check participant authorization, current trade state, approved transaction terms
 and signatures before invoking them. Those trade rules are not implemented yet.
 
-There is no public submit-CBOR operation, and the old transaction HTTP/SSE routes
-are removed. The internal WebSocket confirmation observer remains available for
+There is no unrestricted submit-CBOR operation, and the old transaction HTTP/SSE routes
+are removed. The optional signing page accepts CBOR only for its bound request. The internal WebSocket confirmation observer remains available for
 the future trade workflow. No A2A task subscriptions or reconnection recovery are
 implemented in this milestone.
 
@@ -118,3 +119,30 @@ agents must not be able to bypass the adapter by contacting the node directly.
 
 See the [README](../README.md#try-it-with-your-local-ai) for startup commands and
 a prompt for a local AI agent. No separate client program is required.
+
+## Optional signing workflow
+
+With `--signing-request`, the Agent Card also advertises `signing-status`. Send
+`{"operation":"signing-status"}` in the same A2A message format. It returns
+pending user signing links and the submission outcome. There is no public
+operation to create or replace the prepared transaction.
+
+Browser routes are mounted only when a signing request is configured:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/signing/{token}/` | Review and sign a pending request |
+| GET | `/signing/{token}/request` | Prepared CBOR, signer and destination |
+| POST | `/signing/{token}/request` | Return `{ "cborHex": "..." }` for that request |
+| POST | `/signing/{token}/cancel` | Cancel the pending transaction request |
+| GET | `/signing/{token}/{asset}` | Fixed local page assets only |
+
+Unknown tokens/assets return 404; completed, expired and cancelled links return
+410. POST requires an Origin equal to the configured public service origin.
+Request bodies are bounded to the transaction hex limit plus JSON overhead.
+Responses use no-store, no-referrer and a restrictive Content Security Policy.
+Submission starts once, after every expected signature is verified.
+The A2A route whitelist otherwise remains unchanged.
+
+See [browser signing](signing.md) for the manifest, key formats, outcome semantics
+and the prototype’s access-control limitations.

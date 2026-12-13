@@ -13,11 +13,12 @@ use std::sync::Arc;
 
 struct HydraAgent {
     client: HydraClient,
+    signing: Option<crate::signing::SigningSession>,
 }
 
 impl HydraAgent {
-    fn new(client: HydraClient) -> Self {
-        Self { client }
+    fn new(client: HydraClient, signing: Option<crate::signing::SigningSession>) -> Self {
+        Self { client, signing }
     }
 }
 
@@ -25,6 +26,7 @@ impl HydraAgent {
 #[serde(rename_all = "kebab-case")]
 enum Operation {
     HeadState,
+    SigningStatus,
 }
 
 #[derive(serde::Deserialize)]
@@ -39,6 +41,7 @@ impl AgentExecutor for HydraAgent {
         ctx: ExecutorContext,
     ) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
         let client = self.client.clone();
+        let signing = self.signing.clone();
         futures_util::stream::once(async move {
             let message = match ctx.message {
                 Some(message) => message,
@@ -46,6 +49,17 @@ impl AgentExecutor for HydraAgent {
             };
             let request = decode_request(&message)?;
             match request.operation {
+                Operation::SigningStatus => {
+                    let signing = signing.ok_or_else(|| {
+                        A2AError::invalid_params("No signing request is configured")
+                    })?;
+                    let mut reply = a2a::Message::new(
+                        a2a::Role::Agent,
+                        vec![a2a::Part::data(signing.status())],
+                    );
+                    reply.context_id = Some(ctx.context_id);
+                    Ok(StreamResponse::Message(reply))
+                }
                 Operation::HeadState => {
                     let head = client
                         .head()
@@ -83,7 +97,15 @@ fn head_skill() -> AgentSkill {
     }
 }
 
-pub(crate) fn agent_card(endpoint_url: &str) -> AgentCard {
+pub(crate) fn agent_card(endpoint_url: &str, signing: bool) -> AgentCard {
+    let mut skills = vec![head_skill()];
+    if signing {
+        skills.push(AgentSkill {
+            id: "signing-status".into(), name: "Prepared transaction signing".into(),
+            description: "Get user signing links and the outcome of the operator-prepared transaction. Never request private keys.".into(),
+            tags: vec!["hydra".into(), "signing".into()], examples: None, input_modes: None, output_modes: None, security_requirements: None,
+        });
+    }
     AgentCard {
         name: "Hydra adapter".to_string(),
         description: "Read live information from the connected Hydra Head.".to_string(),
@@ -95,7 +117,7 @@ pub(crate) fn agent_card(endpoint_url: &str) -> AgentCard {
         capabilities: AgentCapabilities::default(),
         default_input_modes: vec!["application/json".to_string()],
         default_output_modes: vec!["application/json".to_string()],
-        skills: vec![head_skill()],
+        skills,
         provider: None,
         documentation_url: None,
         icon_url: None,
@@ -105,13 +127,16 @@ pub(crate) fn agent_card(endpoint_url: &str) -> AgentCard {
     }
 }
 
-pub(crate) fn discovery_router(endpoint_url: &str) -> axum::Router {
-    let card = agent_card(endpoint_url);
+pub(crate) fn discovery_router(endpoint_url: &str, signing: bool) -> axum::Router {
+    let card = agent_card(endpoint_url, signing);
     agent_card_router(Arc::new(StaticAgentCard::new(card)))
 }
 
-pub(crate) fn request_router(client: HydraClient) -> axum::Router {
-    let executor = HydraAgent::new(client);
+pub(crate) fn request_router(
+    client: HydraClient,
+    signing: Option<crate::signing::SigningSession>,
+) -> axum::Router {
+    let executor = HydraAgent::new(client, signing);
     let task_store = InMemoryTaskStore::new();
     let handler = Arc::new(
         DefaultRequestHandler::new(executor, task_store)

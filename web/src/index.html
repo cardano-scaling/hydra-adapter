@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Review and sign · Hydra</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="eyebrow">HYDRA ADAPTER</span>
+        <h1>Review and sign</h1>
+        <p>
+          Your key stays with you. Only the signed transaction goes to the
+          adapter.
+        </p>
+      </header>
+      <p id="status" role="status">Loading signing request…</p>
+      <section id="review" hidden>
+        <dl>
+          <dt>Destination</dt>
+          <dd id="destination"></dd>
+          <dt>Network</dt>
+          <dd id="network"></dd>
+          <dt>Transaction ID</dt>
+          <dd id="txid"></dd>
+          <dt>Expected signing key hash</dt>
+          <dd id="signer"></dd>
+          <dt>Fee</dt>
+          <dd id="fee"></dd>
+          <dt>Signing deadline</dt>
+          <dd id="expiry"></dd>
+        </dl>
+        <h2>Outputs</h2>
+        <pre id="outputs"></pre>
+        <details>
+          <summary>Inputs and complete transaction body</summary>
+          <p>
+            Inputs are shown by reference. Their balances are not resolved on
+            this page. Review the full body for scripts, minting, certificates
+            and withdrawals.
+          </p>
+          <pre id="body"></pre>
+        </details>
+      </section>
+      <section id="controls" hidden>
+        <label class="approval"
+          ><input type="checkbox" id="approve" /> I have reviewed this
+          transaction and approve signing it. Once all signatures are collected,
+          the adapter will submit it to the destination above.</label
+        >
+        <fieldset id="methods" disabled>
+          <h2>Sign with a wallet</h2>
+          <label for="wallet">Browser wallet</label
+          ><select id="wallet"></select
+          ><button id="wallet-sign">Connect wallet and sign</button>
+          <h2>Or use a Cardano CLI key file</h2>
+          <p>
+            The file is read locally for this signing attempt. It is not
+            uploaded or saved by this page.
+          </p>
+          <label for="key-file">Payment signing key (.skey or JSON)</label
+          ><input
+            id="key-file"
+            type="file"
+            accept=".skey,.json,application/json"
+          /><button id="file-sign">Sign with selected key</button>
+        </fieldset>
+        <button id="cancel" class="secondary">Cancel signing request</button>
+      </section>
+      <footer><a href="./license.txt">Signing library licenses</a></footer>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

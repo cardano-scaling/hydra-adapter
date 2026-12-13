@@ -12,12 +12,35 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+          source = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            filter = path: type:
+              pkgs.lib.cleanSourceFilter path type
+              && !(builtins.elem (baseNameOf path) [
+                "node_modules" "target" "dist" ".cache" ".vite"
+                "test-results" "playwright-report" "coverage"
+              ]);
+          };
         in
         rec {
+          signer-web = pkgs.buildNpmPackage {
+            pname = "hydra-adapter-signer";
+            version = manifest.package.version;
+            src = "${source}/web";
+            npmDepsHash = "sha256-lywYD1ppmrfaKvTctbEbdGE2UviQJ2FFZh2wiwI22fg=";
+            npmFlags = [ "--ignore-scripts" ];
+            installPhase = ''
+              mkdir -p "$out"
+              cp -r dist "$out/"
+            '';
+          };
           hydra-adapter = pkgs.rustPlatform.buildRustPackage {
             pname = manifest.package.name;
             version = manifest.package.version;
-            src = pkgs.lib.cleanSource ./.;
+            src = source;
+            preBuild = ''
+              cp -r ${signer-web}/dist web/dist
+            '';
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.cmake ]
               ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
@@ -58,6 +81,7 @@
               clippy
               rust-analyzer
               pkg-config
+              nodejs
             ];
           };
         });

@@ -1,0 +1,17 @@
+{
+  "name": "hydra-adapter-signer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "@emurgo/cardano-serialization-lib-browser": "14.1.2"
+  },
+  "devDependencies": {
+    "@emurgo/cardano-serialization-lib-nodejs": "14.1.2",
+    "@playwright/test": "1.58.2"
+  }
+}

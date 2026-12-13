@@ -13,9 +13,24 @@ use axum::{
 use serde_json::json;
 
 pub fn router_with_a2a(client: HydraClient, endpoint_url: &str) -> Router {
-    discovery_router(endpoint_url)
-        .merge(request_router(client))
-        .layer(middleware::from_fn(agent_boundary))
+    router_with_signing(client, endpoint_url, None)
+}
+
+pub fn router_with_signing(
+    client: HydraClient,
+    endpoint_url: &str,
+    signing: Option<crate::signing::SigningSession>,
+) -> Router {
+    let browser = signing
+        .as_ref()
+        .map(|session| session.router(client.clone()));
+    let agents = discovery_router(endpoint_url, signing.is_some())
+        .merge(request_router(client, signing))
+        .layer(middleware::from_fn(agent_boundary));
+    match browser {
+        Some(browser) => agents.merge(browser),
+        None => agents,
+    }
 }
 
 async fn agent_boundary(request: Request, next: Next) -> Response {

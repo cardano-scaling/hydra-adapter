@@ -223,6 +223,41 @@ impl HydraClient {
         Ok(tx_id)
     }
 
+    /// Only the bound signing workflow calls this. A transport failure may follow delivery.
+    pub(crate) async fn submit_signed_l1(&self, cbor: &str) -> Value {
+        if let Err(error) = self.check_expected_head().await {
+            return serde_json::json!({"status":"notSubmitted", "reason":error.code()});
+        }
+        let url = self
+            .base_url
+            .join("cardano-transaction")
+            .expect("fixed endpoint");
+        let response = self
+            .http
+            .post(url)
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({"type":"Tx ConwayEra", "description":"", "cborHex":cbor}))
+            .send()
+            .await;
+        match response {
+            Err(_) => serde_json::json!({"status":"unknown", "reason":"deliveryUncertain"}),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                match self.response_json(response).await {
+                    Ok(body) if status == 200 && body["tag"] == "TransactionSubmitted" => {
+                        serde_json::json!({"status":"submittedToL1"})
+                    }
+                    Ok(body) if status == 400 && body["tag"] == "FailedToPostTx" => {
+                        serde_json::json!({"status":"rejected", "reason":"L1ValidationFailed"})
+                    }
+                    _ => {
+                        serde_json::json!({"status":"unknown", "reason":"unexpectedResponse", "upstreamStatus":status})
+                    }
+                }
+            }
+        }
+    }
+
     /// Submit once and observe confirmation after establishing a ready WebSocket.
     /// Pending `wait_timed_out` refers to the observer deadline for this method.
     /// If observation stops first, the in-flight HTTP request retains its own timeout.

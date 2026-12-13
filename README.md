@@ -8,7 +8,9 @@ submission, and reporting transaction outcomes to agents.
 
 The public service uses A2A 1.0 over HTTP. Agents can discover the service and
 request the live state of its connected Hydra Head. Only the `head-state`
-operation is enabled today.
+operation is always enabled. An optional browser signing tool supports an
+operator-prepared transaction; agents retrieve signing links and outcomes through
+`signing-status`. See [browser signing](docs/signing.md) for setup.
 
 Head/UTxO queries, protocol parameters, transaction submission, and WebSocket
 confirmation remain available to the service through its Rust client. They are
@@ -41,7 +43,7 @@ The intended workflow is:
 3. The agents agree on terms. The service checks available UTxOs and builds one
    exchange transaction using existing Rust Cardano transaction-building tools.
 4. Both users review and sign the same transaction with their wallets, returning
-   signatures or signed CBOR through their agents.
+   signatures through the adapter’s signing page.
 5. The service submits the fully signed transaction to Hydra L2, observes
    confirmation through its internal WebSocket, and reports the outcome to both
    agents through A2A HTTP/SSE.
@@ -54,14 +56,14 @@ temporary context; it does not undo a transaction already submitted to Hydra.
 
 ## Implementation checklist
 
-Query and submission foundations exist internally; the public operation is
-currently Head state.
+Head state is public through A2A. Optional signing requests expose browser
+signing and submission outcomes through the same agent interface.
 
 - [x] Query Head state, UTxOs, and protocol parameters.
 - [x] Submit signed Hydra transactions.
 - [x] Read live Head state through A2A.
 - [x] Restrict public access to supported A2A operations.
-- [ ] Report transaction confirmation through A2A.
+- [x] Report transaction confirmation through A2A.
 - [ ] Stream workflow progress through A2A.
 - [ ] Manage agent access and trade tasks in memory.
 - [ ] Support deposits into an existing Hydra Head.
@@ -93,6 +95,8 @@ Rust 1.91.1). Start the adapter locally, pointing it at your Hydra node:
 
 ```sh
 nix develop
+npm --prefix web ci --ignore-scripts
+npm --prefix web run build
 cargo run --locked --bin server -- \
   --node-url http://127.0.0.1:4001 \
   --a2a-url http://127.0.0.1:8080
@@ -110,6 +114,8 @@ required; there is no fallback server exposing raw Hydra operations.
 | --timeout-ms | HYDRA_TIMEOUT_MS | 10000 |
 | --expected-head-id | HYDRA_EXPECTED_HEAD_ID | No identity preflight |
 | --max-response-bytes | HYDRA_MAX_RESPONSE_BYTES | 33554432 |
+| --signing-request | — | Disabled; trusted transaction manifest path |
+| --signing-ttl-secs | — | 900 |
 
 The node URL may include a reverse-proxy path prefix. The A2A URL must use HTTP
 or HTTPS and point to the server root. Credentials, queries and fragments are
@@ -206,6 +212,8 @@ validation. See [fixture provenance](tests/fixtures/README.md).
 ## Development
 
 ```sh
+npm --prefix web ci --ignore-scripts
+npm --prefix web run build
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked

@@ -2,13 +2,17 @@ mod client;
 mod error;
 mod information;
 pub mod server;
+pub mod signing;
 mod submission;
 pub use submission::{SubmissionOutcome, SubmissionRequest, SubmissionUncertainty};
 mod agent_api;
 mod confirmation;
+// The trade model is still an isolated prototype, exercised by its unit tests.
+#[cfg(test)]
 mod trade_store;
 mod types;
 mod utxo;
+#[cfg(test)]
 mod workflow;
 pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 

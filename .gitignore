@@ -3,3 +3,15 @@
 /result
 /result-*
 .DS_Store
+node_modules/
+/web/dist/
+/web/.cache/
+/web/.vite/
+/web/test-results/
+/web/playwright-report/
+/web/coverage/
+*.log
+*.skey
+.env
+.env.*
+!.env.example
