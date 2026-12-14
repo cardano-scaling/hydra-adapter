@@ -3,8 +3,7 @@
 The public API is a restricted A2A 1.0 HTTP+JSON interface. It supports two
 always-available application operations: `head-state` and `menu`. When started with
 `--signing-request`, it also supports `signing-status` for the operator-prepared
-transaction. Hydra access happens through internal Rust
-methods. There is no public raw-node proxy or generic transaction submission.
+transaction. There is no public raw-node proxy or generic transaction submission.
 
 The client can be an AI agent or ordinary application code. No LLM, chat UI or
 installed agent skill is required to send these HTTP/JSON requests. A frontend
@@ -227,8 +226,10 @@ observation as a substitute.
 The SDK maps malformed/unsupported A2A requests to HTTP client errors and an A2A
 `error` envelope. Hydra failures, malformed node responses, timeouts, excessive
 node response sizes, and expected-Head mismatches currently map to A2A internal
-errors (HTTP `500`). The response has no successful `message` field. Upstream
-bodies and private node diagnostics are not forwarded.
+errors (HTTP `500`) for `head-state`, with no successful `message` field.
+The funds menu instead reports these failures in `funds.l2` with
+`status: "unavailable"`, retaining the menu and L1 status. Upstream bodies and
+private node diagnostics are not forwarded.
 
 Errors rejected by the outer route boundary use
 `{"error":{"code":"...","message":"..."}}` with `not_found`,
@@ -236,25 +237,19 @@ Errors rejected by the outer route boundary use
 use the same schema; check the HTTP status before reading success data.
 
 A2A request bodies use the SDK's 10 MiB limit. Hydra requests default to a
-10-second timeout and a 32 MiB response cap, configurable at startup. There are
-no automatic retries of this operation in the adapter.
+10-second timeout and a 32 MiB response cap, configurable at startup. The adapter does
+not automatically retry upstream requests.
 
 ## Workflow boundary
 
-Without a signing manifest, Head-state, offer browsing and address verification
-are available.
-UTxO queries, protocol parameters, transaction submission and snapshot
-confirmation remain internal Rust capabilities. Future A2A trade operations must
-check participant authorization, current trade state, approved transaction terms
-and signatures before invoking them. Those trade rules are not implemented yet.
+Head-state and offer browsing are public. Verified sessions can query their
+own address's L2 funds. L1 queries, deposits and trade actions are not available.
 
-There is no unrestricted submit-CBOR operation, and the old transaction HTTP/SSE routes
-are removed. The optional signing page accepts CBOR only for its bound request. The internal WebSocket confirmation observer remains available for
-the future trade workflow. No A2A task subscriptions or reconnection recovery are
-implemented in this milestone.
+There is no unrestricted submit-CBOR operation. The optional signing page
+accepts signatures only for its prepared transaction. A2A streaming, task
+subscriptions and restart recovery are not supported.
 
-Address verification authenticates a payment address for its agent session.
-Head-state and offer browsing remain public. The operator-prepared signing
+Address verification authenticates a payment address for its agent session. The operator-prepared signing
 workflow is separate and does not yet use participant sessions. Loopback is the
 default listener. Deployment must restrict access to hydra-node separately if
 agents must not be able to bypass the adapter by contacting the node directly.

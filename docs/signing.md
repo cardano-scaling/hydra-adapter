@@ -5,8 +5,7 @@ transaction. Users either select a Cardano CLI payment signing-key file or
 connect a CIP-30 browser wallet. Key files stay in the browser; wallet keys stay
 inside the wallet. Only the signed transaction is posted to the adapter.
 
-This is an initial signing workflow, not the unfinished trade builder. The
-operator supplies the exact transaction and expected payment key hashes at
+The operator supplies the exact transaction and expected payment key hashes at
 startup. Agents cannot create signing requests or submit arbitrary CBOR.
 
 ## Prepare and run
@@ -50,8 +49,7 @@ nix run . -- \
   --signing-ttl-secs 900
 ```
 
-Nix builds the page before compiling Rust and includes the assets in the
-binary. Running the packaged tool does not require Node or a CDN. HTTP is allowed
+The packaged tool does not require Node or a CDN. HTTP is allowed
 for localhost/loopback only. For another computer, use an HTTPS reverse proxy
 and set `--a2a-url` to its root URL. The default listener remains loopback.
 This operator-prepared signing workflow does not use the address-verification
@@ -90,22 +88,18 @@ Supported CLI files:
 - `PaymentSigningKeyShelley_ed25519`: ordinary 32-byte payment key.
 - `PaymentExtendedSigningKeyShelley_ed25519_bip32`: 96/128-byte extended key.
 
-Browser wallets return CIP-30 witness sets, which the page merges into the
-prepared transaction. The adapter independently verifies the expected signature,
-original signatures, exact body, validity flag, auxiliary data and script
-witnesses. It merges concurrent signatures without losing an earlier signer.
+The adapter accepts only the expected signatures for the prepared transaction.
+It preserves existing signatures and combines signatures from both users.
 
 Once every required signature has arrived, the adapter submits once through
-Hydra: `/cardano-transaction` for L1 or `/transaction` for L2 (Hydra's HTTP
-entry point for `NewTx`). The L2 path also uses the existing WebSocket observer.
-The browser does not submit directly to Hydra.
+Hydra to the L1 or L2 destination in the manifest. Agents and browsers must not
+submit it again.
 
 ## Session lifetime and outcomes
 
 A link can sign only its prepared transaction and becomes unusable after that
-signer completes, the request is cancelled, or the deadline passes. The page
-clears its file input and terminates the key-signing worker after each attempt.
-After successful return it disables itself; the agent polls `signing-status`
+signer completes, the request is cancelled, or the deadline passes. After
+successful return the page disables itself; the agent polls `signing-status`
 for the outcome. The shared adapter stays online. Already downloaded JavaScript
 cannot be revoked, and browser memory erasure is not guaranteed.
 
@@ -130,26 +124,3 @@ its served JavaScript can access those keys. The page has no key storage,
 analytics, third-party runtime requests or server-side signing. This prototype
 has not been audited. Real wallet/hardware combinations still need compatibility
 checks; automated tests use a simulated CIP-30 wallet and disposable test keys.
-
-## Development
-
-The page uses plain HTML, CSS and JavaScript, with pinned EMURGO CSL 14.1.2
-(the version used by VTechCom's WASM wrapper). There is no frontend framework.
-
-```sh
-cd web
-npm ci --ignore-scripts
-npm run build
-npm test
-npx playwright install chromium
-npm run test:browser
-```
-
-After building the page, build the Rust server (`cargo build --locked --bin server`
-from the repository root) before running browser tests. The tests start their own adapter and mock Hydra node, never a live Head.
-`web/dist`, `node_modules`, caches and browser test reports are ignored.
-Nix and CI build the page from source and the lockfile before compiling Rust.
-For direct Cargo development, run `npm --prefix web ci --ignore-scripts` and
-`npm --prefix web run build` first; rebuild after changing frontend sources.
-Internal trade/store methods remain in normal builds while their agent workflow
-is being connected.

@@ -26,9 +26,7 @@ These are schema fixtures, not claims of observed Heads.
 `hydra-cluster/config/protocol-parameters.json` at revision
 `d72a30e6445006ad50510fc2a1a9358dc9cb163e`. It includes the full cost models.
 The existing UTxO fixture is reused by the HTTP tests. No test depends on a live
-Hydra node. Read-only development observations of `/head` and
-`/protocol-parameters` on December 8 confirmed the upstream response shapes;
-those live responses are not included here.
+Hydra node.
 
 ## Submission fixture
 
