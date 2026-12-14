@@ -57,6 +57,8 @@ The page becomes inactive when verified, cancelled or expired. Return to your
 agent and choose **3**. The response should report `identity.status: "verified"`
 with the same address. Choice 2 then disappears. Verification lasts for the
 remaining lifetime of this eight-hour session; service restarts clear it.
+Choose **4** to query that address’s funds in the connected Head. L1 is shown
+as not configured. Other planned actions are visible with TODO labels.
 
 The browser link lasts five minutes. If it expires or you cancel, select 2 again
 in the same agent session to obtain a new link. Only open a link your own agent
@@ -113,8 +115,9 @@ private key is sent to the server. The key-file mode still requires trusting the
 page code served by the adapter; a browser wallet keeps private keys inside the
 wallet extension instead.
 
-This is address onboarding only. Balance queries, deposit orchestration and
-participant-authorized trading are later steps. The optional operator-prepared
+The verified session can query its L2 funds through menu choice 4. L1 queries,
+deposit orchestration and participant-authorized trading are not implemented.
+The optional operator-prepared
 [transaction signer](signing.md) is a separate workflow; it is not authorized by
 this session yet. Session state is in memory, capped at 1,024 sessions, without
 restart recovery or per-user rate limiting.

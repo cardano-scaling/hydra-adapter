@@ -346,3 +346,23 @@ fn bounds_memory_and_reclaims_expired_sessions() {
     assert!(sessions.menu("context", None, None).is_ok());
     assert!(sessions.menu(&"x".repeat(257), None, None).is_err());
 }
+
+#[test]
+fn funds_access_requires_a_verified_unexpired_session_in_the_same_context() {
+    let sessions = setup();
+    let key = SecretKey::from([22; 32]);
+    let (token, browser) = begin(&sessions, "buyer");
+    assert!(sessions.verified_address("buyer", &token).is_err());
+    let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+    sessions
+        .verify(&browser, &key_proof(&key, &challenge))
+        .unwrap();
+    assert_eq!(
+        sessions.verified_address("buyer", &token).unwrap(),
+        address(&key)
+    );
+    assert!(sessions.verified_address("seller", &token).is_err());
+    assert!(sessions.verified_address("buyer", &browser).is_err());
+    sessions.lock().unwrap().get_mut(&token).unwrap().expires_at = Instant::now();
+    assert!(sessions.verified_address("buyer", &token).is_err());
+}

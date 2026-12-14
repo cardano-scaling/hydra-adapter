@@ -2,8 +2,8 @@
 name: hydra-agent
 description: >-
   Use a running Hydra adapter through its A2A API to show the numbered menu,
-  connect and verify a user's Cardano address, read Head state, and check an
-  operator-prepared transaction's signing status. Use for interacting with the
+  connect and verify a user's Cardano address, view its L2 funds, read Head state,
+  and check an operator-prepared transaction's signing status. Use for interacting with the
   service, not developing or deploying it. Deposits and trading are not yet
   available through the agent workflow.
 ---
@@ -97,11 +97,13 @@ an error is not an empty balance, empty offer list, or successful action.
   recovered. Start a fresh session when the user wants to reconnect, and verify
   again. Never silently switch identities. Sessions expire after eight hours.
 
-The current initial menu is 1 Browse trade offers, 2 Connect address, 3 Check
-address status. Choice 2 disappears after verification. Browse returns offer
-IDs, currently an empty list on a fresh server. These are not Head holdings.
-Publishing/accepting offers, deposits, balance views and swap building are not
-implemented through A2A. Do not invent operations or bypass the workflow by
+The menu includes 1 Browse trade offers, 2 Connect address, 3 Check address
+status, and 4 View my funds. Choice 2 disappears after verification; choice 4
+then becomes available. Show entries with `available: false` as unavailable,
+including their reason or `TODO: {todo}`. They are not executable actions.
+Browse returns offer IDs, currently an empty list on a fresh server. These are
+not Head holdings. Publishing/accepting offers, deposits and swap building are
+not implemented through A2A. Do not invent operations or bypass the workflow by
 calling hydra-node, `/v1/*`, raw submission routes, or browser proof endpoints.
 
 ## Address verification
@@ -142,3 +144,19 @@ For additional wire details, read
 and [address verification](https://raw.githubusercontent.com/cardano-scaling/hydra-adapter/main/docs/identity.md).
 If the deployed service differs from this contract, report the incompatibility
 rather than guessing a different endpoint or treating planned features as live.
+
+## View funds
+
+For choice 4, use the existing verified session. Display the returned address
+and L1/L2 statuses separately. `l1.status: "notConfigured"` means L1 is unknown,
+not empty. Only `l2.status: "available"` supplies UTxOs; show transaction inputs,
+ADA amounts and tokens. Convert lovelace to ADA exactly (1,000,000 lovelace per
+ADA); preserve token quantities and policy/hex asset identifiers without
+rounding. Do not infer token decimals or assume an asset name is text.
+
+An unavailable L2 result is a query failure, not a zero balance. Empty `utxos`
+with available status means no outputs at this verified address in the queried
+Head. It says nothing about other wallet addresses or L1. Holdings are not
+sale offers. This is a fresh observation, not reserved funds or authorization
+to spend. Pending deposits are not included. Do not bypass the menu to query
+another address or perform a TODO action.

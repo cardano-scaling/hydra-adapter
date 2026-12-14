@@ -31,6 +31,7 @@ impl Reply {
 #[derive(Clone)]
 struct Mock {
     reply: Arc<Mutex<Reply>>,
+    utxo: Arc<Mutex<Reply>>,
     calls: Arc<AtomicUsize>,
 }
 
@@ -73,6 +74,17 @@ async fn head(State(mock): State<Mock>) -> Response {
         .unwrap()
 }
 
+async fn snapshot_utxo(State(mock): State<Mock>) -> Response {
+    mock.calls.fetch_add(1, Ordering::SeqCst);
+    let reply = mock.utxo.lock().unwrap().clone();
+    tokio::time::sleep(reply.delay).await;
+    Response::builder()
+        .status(reply.status)
+        .header("content-type", "application/json")
+        .body(Body::from(reply.body))
+        .unwrap()
+}
+
 fn open_head() -> Value {
     json!({"tag":"Open", "contents":{"headId":"ab".repeat(28)}})
 }
@@ -80,11 +92,13 @@ fn open_head() -> Value {
 async fn setup(options: HttpOptions) -> (Mock, Running, Running) {
     let mock = Mock {
         reply: Arc::new(Mutex::new(Reply::json(open_head()))),
+        utxo: Arc::new(Mutex::new(Reply::json(json!({})))),
         calls: Arc::default(),
     };
     let upstream = serve(
         Router::new()
             .route("/head", get(head))
+            .route("/snapshot/utxo", get(snapshot_utxo))
             .fallback(head)
             .with_state(mock.clone()),
     )
@@ -197,7 +211,7 @@ async fn browsing_offers_keeps_the_action_menu_and_context() {
     let (status, initial) = send(&app, &body).await;
     assert_eq!(status, 200, "{initial}");
     let menu = &initial["message"]["parts"][0]["data"];
-    assert_eq!(menu["options"].as_array().unwrap().len(), 3);
+    assert_eq!(menu["options"].as_array().unwrap().len(), 9);
     assert_eq!(menu["options"][0]["number"].as_f64(), Some(1.0));
     assert_eq!(menu["options"][0]["description"], "Browse trade offers");
 
@@ -224,7 +238,9 @@ async fn invalid_menu_input_returns_the_same_choices_without_executing_an_action
     assert_eq!(status, 200, "{initial}");
     let menu = &initial["message"]["parts"][0]["data"];
 
-    for input in ["", " ", "4", "01", "1 please", "buy"] {
+    for input in [
+        "", " ", "4", "5", "6", "7", "8", "9", "01", "1 please", "buy",
+    ] {
         body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
         let (status, reply) = send(&app, &body).await;
         assert_eq!(status, 200, "input {input:?}: {reply}");
@@ -232,7 +248,7 @@ async fn invalid_menu_input_returns_the_same_choices_without_executing_an_action
         let data = &reply["message"]["parts"][0]["data"];
         assert_eq!(data["options"], menu["options"]);
         assert_eq!(data["prompt"], menu["prompt"]);
-        assert_eq!(data["error"], "Choose one of the displayed numbers");
+        assert_eq!(data["error"], "Choose one of the available numbers");
         assert!(data.get("offers").is_none());
     }
     assert_eq!(mock.calls(), 0);
@@ -607,5 +623,169 @@ fn cli_requires_agent_endpoint_and_rejects_invalid_configuration() {
         assert!(!output.status.success());
         assert!(stderr.contains(expected), "expected {expected}: {stderr}");
         assert!(!stderr.contains("listening"));
+    }
+}
+
+async fn verified_funds_request(app: &Running) -> (Value, String) {
+    use pallas_addresses::{Network, ShelleyAddress, ShelleyDelegationPart, ShelleyPaymentPart};
+    use pallas_crypto::{hash::Hasher, key::ed25519::SecretKey};
+
+    let mut message = request();
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"2"});
+    let (status, response) = send(app, &message).await;
+    assert_eq!(status, 200);
+    let data = &response["message"]["parts"][0]["data"];
+    let link = data["verificationUrl"].as_str().unwrap();
+    let key = SecretKey::from([21; 32]);
+    let address = ShelleyAddress::new(
+        Network::Testnet,
+        ShelleyPaymentPart::Key(Hasher::<224>::hash(key.public_key().as_ref())),
+        ShelleyDelegationPart::Null,
+    )
+    .to_bech32()
+    .unwrap();
+    let client = Client::new();
+    let challenge: Value = client
+        .post(format!("{link}challenge"))
+        .header("origin", &app.url)
+        .json(&json!({"address":address}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let payload = hex::decode(challenge["payloadHex"].as_str().unwrap()).unwrap();
+    client
+        .post(format!("{link}proof"))
+        .header("origin", &app.url)
+        .json(
+            &json!({"kind":"keyFile","publicKey":hex::encode(key.public_key().as_ref()),
+            "signature":hex::encode(key.sign(payload).as_ref())}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    message["message"]["contextId"] = response["message"]["contextId"].clone();
+    message["message"]["parts"][0]["data"] =
+        json!({"operation":"menu","input":"4","sessionToken":data["sessionToken"]});
+    (message, address)
+}
+
+#[tokio::test]
+async fn funds_are_fresh_and_scoped_to_the_verified_address() {
+    use pallas_addresses::{Network, ShelleyAddress, ShelleyDelegationPart, ShelleyPaymentPart};
+
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (message, address) = verified_funds_request(&app).await;
+    let other = ShelleyAddress::new(
+        Network::Testnet,
+        ShelleyPaymentPart::Key([3; 28].into()),
+        ShelleyDelegationPart::Null,
+    )
+    .to_bech32()
+    .unwrap();
+    let own_input = format!("{}#0", "aa".repeat(32));
+    let policy = "cc".repeat(28);
+    *mock.utxo.lock().unwrap() = Reply::json(json!({
+        own_input.clone():{"address":address,"value":{"lovelace":5000000,policy.clone():{"746f6b656e":9007199254740993_u64}}},
+        format!("{}#1", "aa".repeat(32)):{"address":other,"value":{"lovelace":1000000}},
+    }));
+    let (status, response) = send(&app, &message).await;
+    assert_eq!(status, 200, "{response}");
+    let data = &response["message"]["parts"][0]["data"];
+    assert!(data.get("error").is_none());
+    assert_eq!(data["funds"]["address"], address);
+    assert_eq!(data["funds"]["l1"]["status"], "notConfigured");
+    assert!(data["funds"]["l1"].get("utxos").is_none());
+    assert_eq!(data["funds"]["l2"]["status"], "available");
+    assert_eq!(data["funds"]["l2"]["headId"], "ab".repeat(28));
+    let outputs = data["funds"]["l2"]["utxos"].as_array().unwrap();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0]["txIn"], own_input);
+    assert_eq!(outputs[0]["lovelace"], "5000000");
+    assert_eq!(
+        outputs[0]["assets"],
+        json!([{
+            "policyId":policy,"assetName":"746f6b656e","quantity":"9007199254740993",
+        }])
+    );
+    let options = data["options"].as_array().unwrap();
+    assert!(
+        options
+            .iter()
+            .any(|o| o["number"].as_f64() == Some(4.0) && o["available"] == true)
+    );
+    assert!(
+        options
+            .iter()
+            .filter(|o| o.get("todo").is_some())
+            .all(|o| o["available"] == false)
+    );
+    assert_eq!(mock.calls(), 2);
+
+    *mock.utxo.lock().unwrap() = Reply::json(json!({}));
+    let (_, response) = send(&app, &message).await;
+    assert_eq!(
+        response["message"]["parts"][0]["data"]["funds"]["l2"],
+        json!({"status":"available","headId":"ab".repeat(28),"utxos":[]})
+    );
+    assert_eq!(mock.calls(), 4);
+
+    for input in ["5", "6", "7", "8", "9"] {
+        let mut blocked = message.clone();
+        blocked["message"]["parts"][0]["data"]["input"] = json!(input);
+        let (_, response) = send(&app, &blocked).await;
+        let data = &response["message"]["parts"][0]["data"];
+        assert!(data.get("error").is_some());
+        assert!(data.get("funds").is_none());
+    }
+    let mut wrong_context = message.clone();
+    wrong_context["message"]["contextId"] = json!("another-user");
+    assert!(send(&app, &wrong_context).await.0.is_client_error());
+    let mut injected_address = message;
+    injected_address["message"]["parts"][0]["data"]["address"] = json!(other);
+    assert!(send(&app, &injected_address).await.0.is_client_error());
+    assert_eq!(mock.calls(), 4);
+}
+
+#[tokio::test]
+async fn funds_failures_do_not_report_empty_balances() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (message, _) = verified_funds_request(&app).await;
+    for (head, snapshot, code) in [
+        (
+            json!({"tag":"Idle","contents":{}}),
+            Reply::json(json!({})),
+            "head_not_open",
+        ),
+        (
+            open_head(),
+            Reply {
+                status: 503,
+                ..Reply::json(json!({}))
+            },
+            "upstream_error",
+        ),
+        (
+            open_head(),
+            Reply::json(json!({"invalid":"output"})),
+            "invalid_upstream_response",
+        ),
+    ] {
+        mock.set(Reply::json(head));
+        *mock.utxo.lock().unwrap() = snapshot;
+        let (status, response) = send(&app, &message).await;
+        assert_eq!(status, 200);
+        let data = &response["message"]["parts"][0]["data"];
+        assert!(data.get("options").is_some());
+        assert_eq!(data["funds"]["l1"]["status"], "notConfigured");
+        assert_eq!(data["funds"]["l2"]["status"], "unavailable");
+        assert_eq!(data["funds"]["l2"]["code"], code);
+        assert!(data["funds"]["l2"].get("utxos").is_none());
     }
 }

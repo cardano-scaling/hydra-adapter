@@ -1,5 +1,5 @@
 use crate::{
-    HydraClient,
+    HeadStateKind, HydraClient, UtxoFilter,
     identity::{IdentityError, IdentitySessions, UserAction, parse_user_action},
     trade_store::TradeStore,
     workflow::TradeId,
@@ -14,6 +14,7 @@ use a2a_server::{
 };
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 struct HydraAgent {
@@ -107,6 +108,22 @@ impl AgentExecutor for HydraAgent {
                         data["offers"] = serde_json::to_value(offer_ids(&trades)?)
                             .map_err(|error| A2AError::internal(error.to_string()))?;
                     }
+                    if input.as_deref().and_then(parse_user_action) == Some(UserAction::ViewFunds)
+                        && data.get("error").is_none()
+                    {
+                        let credential = session_token.as_deref().ok_or_else(|| {
+                            A2AError::invalid_params("A verified session is required")
+                        })?;
+                        let address = identities
+                            .verified_address(&ctx.context_id, credential)
+                            .map_err(|error| match error {
+                                IdentityError::Invalid(message) => {
+                                    A2AError::invalid_params(message)
+                                }
+                                _ => A2AError::internal("Identity sessions are unavailable"),
+                            })?;
+                        data["funds"] = funds(&client, &address).await;
+                    }
                     let mut reply =
                         a2a::Message::new(a2a::Role::Agent, vec![a2a::Part::data(data)]);
                     reply.context_id = Some(ctx.context_id);
@@ -121,6 +138,30 @@ impl AgentExecutor for HydraAgent {
         let error = A2AError::task_not_cancelable(&ctx.task_id);
         futures_util::stream::once(async move { Err(error) }).boxed()
     }
+}
+
+async fn funds(client: &HydraClient, address: &str) -> Value {
+    let l2 = async {
+        let head = client.head().await?;
+        if head.state != HeadStateKind::Open {
+            return Err(crate::QueryError::HeadNotOpen(format!("{:?}", head.state)));
+        }
+        let filter = UtxoFilter::new(Some(address), None)?;
+        let outputs = client.utxos(&filter).await?;
+        Ok(json!({"status":"available","headId":head.head_id,"utxos":outputs.utxos}))
+    }
+    .await;
+    let l2 = match l2 {
+        Ok(value) => value,
+        Err(error) => {
+            json!({"status":"unavailable","code":error.code(),"message":error.to_string()})
+        }
+    };
+    json!({
+        "address":address,
+        "l1":{"status":"notConfigured","message":"L1 queries not configured"},
+        "l2":l2,
+    })
 }
 
 fn head_skill() -> AgentSkill {
@@ -141,7 +182,7 @@ fn menu_skill() -> AgentSkill {
     AgentSkill {
         id: "menu".to_string(),
         name: "Trade menu".to_string(),
-        description: "Browse offers and verify an address through numbered actions. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
+        description: "Browse offers, verify an address and view its Head funds through numbered actions. Show unavailable actions with their reason or TODO. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
             .to_string(),
         tags: vec!["hydra".to_string(), "menu".to_string()],
         examples: Some(vec![
@@ -245,7 +286,7 @@ mod tests {
     #[test]
     fn menu_action_rejects_text_and_unoffered_numbers() {
         for input in [
-            "", " ", "0", "4", "01", "+1", "1.0", "1 please", "buy", "1 2",
+            "", " ", "0", "5", "01", "+1", "1.0", "1 please", "buy", "1 2",
         ] {
             assert_eq!(parse_user_action(input), None, "input: {input:?}");
         }

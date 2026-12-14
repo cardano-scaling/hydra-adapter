@@ -27,7 +27,9 @@ supported capabilities and remaining work are listed below.
 The public service uses A2A 1.0 over HTTP. Agents can discover the service and
 request the live state of its connected Hydra Head. The `head-state` and `menu`
 operations are always enabled. The menu supports browsing offer IDs from the
-in-memory trade store and connecting a verified address to an agent session.
+in-memory trade store, verifying an address, and viewing that address’s L2 funds.
+L1 queries are not configured yet. Planned menu actions are labelled TODO and
+cannot be executed.
 Users prove address ownership in their browser with a wallet or local CLI key
 file. See [address verification](docs/identity.md) to try it.
 An optional browser signing tool supports an
@@ -209,8 +211,10 @@ returned `sessionToken` private and reuse it with the response's `contextId` on
 later menu requests. Ask your agent to display the choices and forward your
 reply unchanged in `{"operation":"menu","input":"1","sessionToken":"..."}`.
 Choose **1** to browse offers, **2** to connect an address in the browser, or
-**3** to check address status. Choice 2 disappears after verification.
-Input must be a string. Only the displayed
+**3** to check address status. After verification, choose **4** to view your
+L2 UTxOs and their ADA/token amounts. Choice 2 disappears after verification.
+Unavailable actions show a reason or TODO; only available actions can run.
+Input must be a string. Only an available
 number is accepted, allowing surrounding whitespace; other text returns the
 same choices with an error message and performs no action. Numbers select
 actions, not trade IDs. See the [menu contract](docs/api.md#trade-menu).

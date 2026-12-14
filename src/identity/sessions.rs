@@ -19,6 +19,7 @@ pub(crate) enum UserAction {
     BrowseOffers,
     ConnectAddress,
     CheckAddressStatus,
+    ViewFunds,
 }
 
 pub(crate) fn parse_user_action(input: &str) -> Option<UserAction> {
@@ -26,6 +27,7 @@ pub(crate) fn parse_user_action(input: &str) -> Option<UserAction> {
         "1" => Some(UserAction::BrowseOffers),
         "2" => Some(UserAction::ConnectAddress),
         "3" => Some(UserAction::CheckAddressStatus),
+        "4" => Some(UserAction::ViewFunds),
         _ => None,
     }
 }
@@ -139,14 +141,32 @@ impl IdentitySessions {
                 )
             })?;
         let verified = matches!(session.verification, Verification::Verified { .. });
-        let mut options = vec![json!({"number":1,"description":"Browse trade offers"})];
+        let mut options =
+            vec![json!({"number":1,"description":"Browse trade offers","available":true})];
         if !verified {
-            options.push(json!({"number":2,"description":"Connect address"}));
+            options.push(json!({"number":2,"description":"Connect address","available":true}));
         }
-        options.push(json!({"number":3,"description":"Check address status"}));
+        options.push(json!({"number":3,"description":"Check address status","available":true}));
+        let mut funds = json!({"number":4,"description":"View my funds","available":verified});
+        if !verified {
+            funds["reason"] = json!("Verify an address first");
+        }
+        options.push(funds);
+        for (number, description, todo) in [
+            (5, "Deposit from L1", "Find L1 funds and prepare a deposit"),
+            (6, "Create an offer", "Choose assets and set trade terms"),
+            (7, "Accept an offer", "Join a trade and review its terms"),
+            (8, "View my trades", "Show your trades and signing progress"),
+            (9, "Cancel a trade", "Cancel an eligible trade"),
+        ] {
+            options.push(json!({
+                "number":number,"description":description,"available":false,"todo":todo,
+            }));
+        }
         let mut data = json!({"prompt":"Select an action:","options":options,"sessionToken":token});
         match (input, input.and_then(parse_user_action)) {
             (None, _) | (_, Some(UserAction::BrowseOffers | UserAction::CheckAddressStatus)) => {}
+            (_, Some(UserAction::ViewFunds)) if verified => {}
             (_, Some(UserAction::ConnectAddress)) if !verified => {
                 let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);
                 if !existing {
@@ -173,7 +193,7 @@ impl IdentitySessions {
                     data["verificationExpiresAt"] = json!(expires_unix);
                 }
             }
-            _ => data["error"] = json!("Choose one of the displayed numbers"),
+            _ => data["error"] = json!("Choose one of the available numbers"),
         }
         data["identity"] = match &session.verification {
             Verification::NotStarted => json!({"status":"notConnected"}),
@@ -188,6 +208,25 @@ impl IdentitySessions {
             }),
         };
         Ok(data)
+    }
+
+    pub(crate) fn verified_address(
+        &self,
+        context: &str,
+        credential: &str,
+    ) -> Result<String, IdentityError> {
+        let sessions = self.lock()?;
+        let session = sessions
+            .get(credential)
+            .filter(|session| session.context_id == context && Instant::now() < session.expires_at)
+            .ok_or_else(|| IdentityError::Invalid("Invalid or expired session".into()))?;
+        match &session.verification {
+            Verification::Verified { address, .. } => address
+                .address
+                .to_bech32()
+                .map_err(|_| IdentityError::Unavailable),
+            _ => Err(IdentityError::Invalid("Verify an address first".into())),
+        }
     }
 
     fn pending<'a>(

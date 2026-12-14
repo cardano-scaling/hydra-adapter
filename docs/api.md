@@ -90,16 +90,24 @@ The response's `message.parts[0].data` contains:
 {
   "prompt": "Select an action:",
   "options": [
-    {"number": 1, "description": "Browse trade offers"},
-    {"number": 2, "description": "Connect address"},
-    {"number": 3, "description": "Check address status"}
+    {"number": 1, "description": "Browse trade offers", "available": true},
+    {"number": 2, "description": "Connect address", "available": true},
+    {"number": 3, "description": "Check address status", "available": true},
+    {"number": 4, "description": "View my funds", "available": false, "reason": "Verify an address first"},
+    {"number": 5, "description": "Deposit from L1", "available": false, "todo": "Find L1 funds and prepare a deposit"},
+    {"number": 6, "description": "Create an offer", "available": false, "todo": "Choose assets and set trade terms"},
+    {"number": 7, "description": "Accept an offer", "available": false, "todo": "Join a trade and review its terms"},
+    {"number": 8, "description": "View my trades", "available": false, "todo": "Show your trades and signing progress"},
+    {"number": 9, "description": "Cancel a trade", "available": false, "todo": "Cancel an eligible trade"}
   ],
   "sessionToken": "opaque-private-session-token",
   "identity": {"status": "notConnected"}
 }
 ```
 
-Display the choices to the user. Forward their reply unchanged as a JSON string:
+Display the choices to the user. Mark `available: false` entries as disabled,
+showing their `reason` or `TODO: {todo}`. Do not offer to execute them. Forward
+their reply unchanged as a JSON string:
 
 ```json
 {"operation":"menu","input":"1","sessionToken":"opaque-private-session-token"}
@@ -111,14 +119,15 @@ creates a new guest session; an invalid, expired or context-mismatched token
 returns an A2A error. Treat the token as a bearer credential, keep it out of
 shared logs and other conversations, and never send it to the browser page.
 The adapter
-trims surrounding whitespace and accepts only the exact displayed choice.
+trims surrounding whitespace and accepts only an available choice.
 Selecting `"1"` returns the same prompt and options with an `offers` field
 containing UUID strings for trades currently in the Offered state. It reads the
 shared in-memory store without calling Hydra or changing a trade. These IDs are
 not menu numbers or details of the assets for sale.
 
-Other strings, including empty input, return HTTP `200` with the same menu and
-`"error":"Choose one of the displayed numbers"` in the message data. They do not
+Unavailable selections and other strings, including empty input, return HTTP
+`200` with the same menu and
+`"error":"Choose one of the available numbers"` in the message data. They do not
 execute an action or include an `offers` result. Missing input (or `null`) opens
 the menu without an error. Numeric input such as `1` and unknown command fields
 are malformed requests and produce A2A errors instead.
@@ -139,6 +148,31 @@ Selecting `"3"` reads the session's `identity`. Status is `notConnected`,
 `participantId`, `address` and `network`; choice 2 is then removed. One address
 is allowed per session. To use another address, start a new session. No wallet
 balance or Hydra query happens during verification.
+
+Selecting `"4"` requires a verified session and returns `funds` for its exact
+address. The request does not accept an address override. Each selection queries
+Hydra again; it does not reserve inputs or create an offer. Example with no L2
+outputs:
+
+```json
+{
+  "address": "addr_test1...",
+  "l1": {"status": "notConfigured", "message": "L1 queries not configured"},
+  "l2": {"status": "available", "headId": "<head-id>", "utxos": []}
+}
+```
+
+Each UTxO contains `txIn`, `address`, `lovelace`, `assets`, and datum/script
+information. Asset entries contain `policyId`, hex `assetName`, and `quantity`.
+Amounts are decimal strings to preserve exact integers; one ADA is 1,000,000
+lovelace. These are holdings, not sale listings, and only cover the verified
+address, not every address in a wallet.
+
+An L2 query failure returns `status: "unavailable"`, `code` and `message`, with
+no `utxos` field. A Head that is not Open returns code `head_not_open`. Do not
+interpret failure or L1 `notConfigured` as a zero balance. The Head check and
+UTxO query are separate observations; funds must be checked again before a
+trade. L1 funds and pending deposits are not included in this view.
 
 Sessions expire eight hours after creation, are limited to 1,024 per process,
 and are lost on restart. Verification links expire after five minutes or at
