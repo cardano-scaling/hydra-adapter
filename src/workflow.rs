@@ -101,7 +101,8 @@ impl Trade {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(transparent)]
 pub(crate) struct ParticipantId {
     value: uuid::Uuid,
 }
@@ -114,7 +115,8 @@ impl ParticipantId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(transparent)]
 pub(crate) struct TradeId {
     value: uuid::Uuid,
 }
@@ -130,6 +132,16 @@ impl TradeId {
 #[cfg(test)]
 mod tests {
     use super::{ParticipantId, Trade, TradeError, TradeId, TradeRole, TradeState};
+
+    #[test]
+    fn trade_id_serializes_as_a_uuid_string() {
+        let value = "550e8400-e29b-41d4-a716-446655440000";
+        let id = TradeId {
+            value: value.parse().unwrap(),
+        };
+
+        assert_eq!(serde_json::to_value(id).unwrap(), serde_json::json!(value));
+    }
 
     #[test]
     fn trade_id_is_preserved_by_acceptance_and_cancellation() {

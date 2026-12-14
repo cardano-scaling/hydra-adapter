@@ -1,0 +1,348 @@
+use super::*;
+use coset::{
+    CborSerializable, CoseKey, CoseSign1Builder, Header, Label, RegisteredLabel,
+    TaggedCborSerializable, cbor::value::Value as Cbor, iana,
+};
+use pallas_addresses::{Network, ShelleyAddress, ShelleyDelegationPart, ShelleyPaymentPart};
+use pallas_crypto::{hash::Hasher, key::ed25519::SecretKey};
+
+fn setup() -> IdentitySessions {
+    IdentitySessions::new("http://localhost:8080", SigningNetwork::Preview).unwrap()
+}
+
+fn begin(sessions: &IdentitySessions, context: &str) -> (String, String) {
+    let menu = sessions.menu(context, None, Some("2")).unwrap();
+    let token = menu["sessionToken"].as_str().unwrap().to_owned();
+    let browser = menu["verificationUrl"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(token, browser);
+    (token, browser)
+}
+
+fn address(key: &SecretKey) -> String {
+    ShelleyAddress::new(
+        Network::Testnet,
+        ShelleyPaymentPart::Key(Hasher::<224>::hash(key.public_key().as_ref())),
+        ShelleyDelegationPart::Null,
+    )
+    .to_bech32()
+    .unwrap()
+}
+
+fn key_proof(key: &SecretKey, challenge: &Value) -> OwnershipProof {
+    let payload = hex::decode(challenge["payloadHex"].as_str().unwrap()).unwrap();
+    OwnershipProof::KeyFile {
+        public_key: hex::encode(key.public_key().as_ref()),
+        signature: hex::encode(key.sign(payload).as_ref()),
+    }
+}
+
+fn wallet_proof(
+    key: &SecretKey,
+    challenge: &Value,
+    address: &[u8],
+    tagged: bool,
+    hashed: bool,
+) -> OwnershipProof {
+    let algorithm = Some(coset::Algorithm::Assigned(iana::Algorithm::EdDSA));
+    let signed = CoseSign1Builder::new()
+        .protected(Header {
+            alg: algorithm.clone(),
+            rest: vec![(Label::Text("address".into()), Cbor::Bytes(address.to_vec()))],
+            ..Default::default()
+        })
+        .unprotected(Header {
+            rest: vec![(Label::Text("hashed".into()), Cbor::Bool(hashed))],
+            ..Default::default()
+        })
+        .payload(hex::decode(challenge["payloadHex"].as_str().unwrap()).unwrap())
+        .create_signature(&[], |bytes| key.sign(bytes).as_ref().to_vec())
+        .build();
+    let cose_key = CoseKey {
+        kty: RegisteredLabel::Assigned(iana::KeyType::OKP),
+        alg: algorithm,
+        params: vec![
+            (Label::Int(-1), Cbor::Integer(6.into())),
+            (
+                Label::Int(-2),
+                Cbor::Bytes(key.public_key().as_ref().to_vec()),
+            ),
+        ],
+        ..Default::default()
+    };
+    OwnershipProof::Wallet {
+        signature: hex::encode(if tagged {
+            signed.to_tagged_vec().unwrap()
+        } else {
+            signed.to_vec().unwrap()
+        }),
+        key: hex::encode(cose_key.to_vec().unwrap()),
+    }
+}
+
+#[test]
+fn verification_binds_address_to_one_session_and_consumes_the_browser_link() {
+    let sessions = setup();
+    let key = SecretKey::from([7; 32]);
+    let (token, browser) = begin(&sessions, "buyer");
+    let (other, _) = begin(&sessions, "seller");
+    let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+    let payload: Value =
+        serde_json::from_slice(&hex::decode(challenge["payloadHex"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(payload["origin"], "http://localhost:8080");
+    assert_eq!(payload["purpose"], "hydra-adapter/address-ownership/v1");
+    assert_eq!(payload["participantId"], challenge["participantId"]);
+    assert_eq!(payload["address"], challenge["addressHex"]);
+    assert_eq!(
+        uuid::Uuid::parse_str(payload["nonce"].as_str().unwrap())
+            .unwrap()
+            .get_version_num(),
+        4
+    );
+    assert!(sessions.menu("seller", Some(&token), Some("3")).is_err());
+    assert!(sessions.menu("buyer", Some(&browser), Some("3")).is_err());
+    assert!(sessions.view(&token).is_err());
+    sessions
+        .verify(&browser, &key_proof(&key, &challenge))
+        .unwrap();
+    let status = sessions.menu("buyer", Some(&token), Some("3")).unwrap();
+    assert_eq!(status["identity"]["status"], "verified");
+    assert_eq!(status["identity"]["address"], address(&key));
+    assert_eq!(
+        status["identity"]["participantId"],
+        challenge["participantId"]
+    );
+    assert_eq!(
+        sessions.menu("seller", Some(&other), Some("3")).unwrap()["identity"]["status"],
+        "pending"
+    );
+    assert!(matches!(
+        sessions.verify(&browser, &key_proof(&key, &challenge)),
+        Err(IdentityError::Gone)
+    ));
+    assert!(matches!(sessions.view(&browser), Err(IdentityError::Gone)));
+    assert!(
+        sessions
+            .menu("buyer", Some(&token), Some("2"))
+            .unwrap()
+            .get("error")
+            .is_some()
+    );
+}
+
+#[test]
+fn supports_tagged_and_untagged_wallet_proofs() {
+    for tagged in [true, false] {
+        let sessions = setup();
+        let key = SecretKey::from([8; 32]);
+        let (_, browser) = begin(&sessions, "wallet");
+        let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+        let addr = hex::decode(challenge["addressHex"].as_str().unwrap()).unwrap();
+        sessions
+            .verify(
+                &browser,
+                &wallet_proof(&key, &challenge, &addr, tagged, false),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn rejects_invalid_cose_parameters_signatures_and_trailing_data() {
+    let sessions = setup();
+    let key = SecretKey::from([15; 32]);
+    let (_, browser) = begin(&sessions, "wallet");
+    let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+    let addr = hex::decode(challenge["addressHex"].as_str().unwrap()).unwrap();
+    let OwnershipProof::Wallet { signature, key } =
+        wallet_proof(&key, &challenge, &addr, false, false)
+    else {
+        panic!()
+    };
+    for change in 0..7 {
+        let mut signed = coset::CoseSign1::from_slice(&hex::decode(&signature).unwrap()).unwrap();
+        let mut cose_key = CoseKey::from_slice(&hex::decode(&key).unwrap()).unwrap();
+        match change {
+            0 => signed.signature[0] ^= 1,
+            1 => {
+                signed.protected.original_data = None;
+                signed.protected.header.alg =
+                    Some(coset::Algorithm::Assigned(iana::Algorithm::ES256));
+            }
+            2 => cose_key.alg = Some(coset::Algorithm::Assigned(iana::Algorithm::ES256)),
+            3 => cose_key.kty = RegisteredLabel::Assigned(iana::KeyType::EC2),
+            4 => cose_key.params[0].1 = Cbor::Integer(4.into()),
+            5 => cose_key
+                .params
+                .push((Label::Int(-4), Cbor::Bytes(vec![0; 32]))),
+            6 => cose_key.params[1].1 = Cbor::Bytes(vec![0; 31]),
+            _ => unreachable!(),
+        }
+        let proof = OwnershipProof::Wallet {
+            signature: hex::encode(signed.to_vec().unwrap()),
+            key: hex::encode(cose_key.to_vec().unwrap()),
+        };
+        assert!(
+            matches!(
+                sessions.verify(&browser, &proof),
+                Err(IdentityError::Invalid(_))
+            ),
+            "mutation {change}"
+        );
+    }
+    for proof in [
+        OwnershipProof::Wallet {
+            signature: format!("{signature}00"),
+            key: key.clone(),
+        },
+        OwnershipProof::Wallet {
+            signature: signature.clone(),
+            key: format!("{key}00"),
+        },
+        OwnershipProof::Wallet {
+            signature: "00".repeat(16 * 1024),
+            key: key.clone(),
+        },
+    ] {
+        assert!(matches!(
+            sessions.verify(&browser, &proof),
+            Err(IdentityError::Invalid(_))
+        ));
+    }
+    sessions
+        .verify(&browser, &OwnershipProof::Wallet { signature, key })
+        .unwrap();
+}
+
+#[test]
+fn rejects_wrong_keys_cross_session_and_modified_wallet_proofs() {
+    let sessions = setup();
+    let key = SecretKey::from([9; 32]);
+    let (_, a) = begin(&sessions, "a");
+    let (_, b) = begin(&sessions, "b");
+    let challenge = sessions.challenge(&a, &address(&key)).unwrap();
+    let other = sessions.challenge(&b, &address(&key)).unwrap();
+    assert_ne!(challenge["payloadHex"], other["payloadHex"]);
+    let bytes = hex::decode(challenge["addressHex"].as_str().unwrap()).unwrap();
+    let wrong = SecretKey::from([10; 32]);
+    for proof in [
+        key_proof(&wrong, &challenge),
+        key_proof(&key, &other),
+        wallet_proof(&key, &challenge, &[0; 29], false, false),
+        wallet_proof(&key, &challenge, &bytes, false, true),
+        wallet_proof(&key, &other, &bytes, false, false),
+    ] {
+        assert!(matches!(
+            sessions.verify(&a, &proof),
+            Err(IdentityError::Invalid(_))
+        ));
+        assert!(sessions.view(&a).is_ok());
+    }
+    sessions.verify(&a, &key_proof(&key, &challenge)).unwrap();
+}
+
+#[test]
+fn changing_address_invalidates_the_previous_challenge() {
+    let sessions = setup();
+    let a = SecretKey::from([11; 32]);
+    let b = SecretKey::from([12; 32]);
+    let (_, browser) = begin(&sessions, "context");
+    let first = sessions.challenge(&browser, &address(&a)).unwrap();
+    assert_eq!(sessions.challenge(&browser, &address(&a)).unwrap(), first);
+    let second = sessions.challenge(&browser, &address(&b)).unwrap();
+    assert!(sessions.verify(&browser, &key_proof(&a, &first)).is_err());
+    sessions.verify(&browser, &key_proof(&b, &second)).unwrap();
+}
+
+#[test]
+fn expiration_and_cancellation_block_proofs_and_allow_new_requests() {
+    for cancel in [true, false] {
+        let sessions = setup();
+        let key = SecretKey::from([13; 32]);
+        let (token, browser) = begin(&sessions, "context");
+        let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+        if cancel {
+            sessions.cancel(&browser).unwrap();
+        } else {
+            let mut map = sessions.lock().unwrap();
+            let Verification::Pending { expires_at, .. } =
+                &mut map.get_mut(&token).unwrap().verification
+            else {
+                panic!()
+            };
+            *expires_at = Instant::now();
+        }
+        assert!(matches!(
+            sessions.verify(&browser, &key_proof(&key, &challenge)),
+            Err(IdentityError::Gone)
+        ));
+        let renewed = sessions.menu("context", Some(&token), Some("2")).unwrap();
+        assert!(
+            !renewed["verificationUrl"]
+                .as_str()
+                .unwrap()
+                .contains(&browser)
+        );
+        assert!(sessions.view(&browser).is_err());
+    }
+}
+
+#[test]
+fn concurrent_valid_proofs_succeed_only_once() {
+    let sessions = setup();
+    let key = SecretKey::from([14; 32]);
+    let (_, browser) = begin(&sessions, "context");
+    let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| sessions.verify(&browser, &key_proof(&key, &challenge)));
+        let b = scope.spawn(|| sessions.verify(&browser, &key_proof(&key, &challenge)));
+        assert_ne!(a.join().unwrap().is_ok(), b.join().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn rejects_wrong_networks_and_insecure_service_urls() {
+    assert!(IdentitySessions::new("http://example.com", SigningNetwork::Preview).is_err());
+    assert!(IdentitySessions::new("https://example.com/path", SigningNetwork::Preview).is_err());
+    assert!(IdentitySessions::new("https://example.com", SigningNetwork::Preview).is_ok());
+    let sessions = setup();
+    let (_, browser) = begin(&sessions, "context");
+    let address = ShelleyAddress::new(
+        Network::Mainnet,
+        ShelleyPaymentPart::Key([1; 28].into()),
+        ShelleyDelegationPart::Null,
+    )
+    .to_bech32()
+    .unwrap();
+    assert!(sessions.challenge(&browser, &address).is_err());
+}
+
+#[test]
+fn bounds_memory_and_reclaims_expired_sessions() {
+    let sessions = setup();
+    let mut first = None;
+    for _ in 0..MAX_SESSIONS {
+        let menu = sessions.menu("context", None, None).unwrap();
+        first.get_or_insert(menu["sessionToken"].as_str().unwrap().to_owned());
+    }
+    assert!(matches!(
+        sessions.menu("context", None, None),
+        Err(IdentityError::Capacity)
+    ));
+    sessions
+        .lock()
+        .unwrap()
+        .get_mut(first.as_ref().unwrap())
+        .unwrap()
+        .expires_at = Instant::now();
+    assert!(sessions.menu("context", first.as_deref(), None).is_err());
+    assert!(sessions.menu("context", None, None).is_ok());
+    assert!(sessions.menu(&"x".repeat(257), None, None).is_err());
+}

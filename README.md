@@ -7,8 +7,12 @@ agent communication interface as well as access to Hydra data, transaction
 submission, and reporting transaction outcomes to agents.
 
 The public service uses A2A 1.0 over HTTP. Agents can discover the service and
-request the live state of its connected Hydra Head. Only the `head-state`
-operation is always enabled. An optional browser signing tool supports an
+request the live state of its connected Hydra Head. The `head-state` and `menu`
+operations are always enabled. The menu supports browsing offer IDs from the
+in-memory trade store and connecting a verified address to an agent session.
+Users prove address ownership in their browser with a wallet or local CLI key
+file. See [address verification](docs/identity.md) to try it.
+An optional browser signing tool supports an
 operator-prepared transaction; agents retrieve signing links and outcomes through
 `signing-status`. See [browser signing](docs/signing.md) for setup.
 
@@ -26,7 +30,7 @@ See the [end-to-end proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badb
 ## Agent communication and workflow
 
 The interface uses A2A over HTTP; A2A streaming updates and a repository Hydra
-agent skill are planned. User agents can already call the Head-state operation
+agent skill are planned. User agents can already read Head state and open the trade menu
 through their existing HTTP tools using the instructions below. No separate
 client program is required. The service will enforce trade rules and state
 transitions, with the Hydra connection kept internal.
@@ -49,7 +53,9 @@ The intended workflow is:
    agents through A2A HTTP/SSE.
 
 For this prototype, trade and task state stays in memory and the service is
-expected to remain online. The trade workflow is not implemented yet.
+expected to remain online. Only reading offers through the menu is connected;
+publishing and accepting offers through A2A are not implemented yet. The server
+starts with an empty store, so browsing currently returns an empty list.
 Persistence, restart recovery, auctions, a dedicated
 client program, and a full website are outside the initial scope. A restart loses
 temporary context; it does not undo a transaction already submitted to Hydra.
@@ -111,15 +117,19 @@ required; there is no fallback server exposing raw Hydra operations.
 | --node-url | HYDRA_NODE_URL | Required |
 | --a2a-url | HYDRA_A2A_URL | Required |
 | --listen | HYDRA_LISTEN | 127.0.0.1:8080 |
+| --network | HYDRA_NETWORK | preview (also preprod or mainnet) |
 | --timeout-ms | HYDRA_TIMEOUT_MS | 10000 |
 | --expected-head-id | HYDRA_EXPECTED_HEAD_ID | No identity preflight |
 | --max-response-bytes | HYDRA_MAX_RESPONSE_BYTES | 33554432 |
 | --signing-request | — | Disabled; trusted transaction manifest path |
 | --signing-ttl-secs | — | 900 |
 
-The node URL may include a reverse-proxy path prefix. The A2A URL must use HTTP
-or HTTPS and point to the server root. Credentials, queries and fragments are
-rejected. Ctrl-C and SIGTERM shut down the server.
+The node URL may include a reverse-proxy path prefix. The A2A URL must point to
+the server root and use HTTPS, or HTTP on localhost/loopback for local testing.
+Credentials, queries and fragments are rejected. For a remote deployment, use
+an HTTPS reverse proxy. Set `--network` to match the connected Head; address
+verification distinguishes mainnet from testnet but cannot distinguish Preview
+from Preprod. Ctrl-C and SIGTERM shut down the server.
 
 ## Try it with your local AI
 
@@ -162,13 +172,26 @@ Use a new `messageId` for each new request. Read the result from
 {"state":"Open","headId":"794b024923644b0d4585e37faff69db2aa1ca13a3eb2e97ce5693121","readyToFanout":null}
 ```
 
+To try the menu, use `{"operation":"menu"}` as the message's data part. Keep the
+returned `sessionToken` private and reuse it with the response's `contextId` on
+later menu requests. Ask your agent to display the choices and forward your
+reply unchanged in `{"operation":"menu","input":"1","sessionToken":"..."}`.
+Choose **1** to browse offers, **2** to connect an address in the browser, or
+**3** to check address status. Choice 2 disappears after verification.
+Input must be a string. Only the displayed
+number is accepted, allowing surrounding whitespace; other text returns the
+same choices with an error message and performs no action. Numbers select
+actions, not trade IDs. See the [menu contract](docs/api.md#trade-menu).
+
 This is a fresh observation, not permission to trade. Unknown operations and
 extra command fields are rejected. Direct query, transaction submission, legacy
 SSE, task, and unused SDK routes return `404`. See the [API contract](docs/api.md).
 
-The current operation is read-only and has no participant authentication.
-Keep the default loopback listener for local testing. Trade authorization and
-state transitions are still planned; generic transaction submission will not be
+Head-state and offer browsing are public. Address verification binds one address
+to a private, eight-hour agent session; it does not authorize spending. Sessions
+are held in memory and lost on restart. Keep the default loopback listener for
+local testing. Trade authorization and state transitions are still planned;
+generic transaction submission will not be
 an agent operation. Preventing direct access to hydra-node also requires deployment
 network restrictions, which this adapter does not configure.
 
@@ -230,10 +253,13 @@ checks, size limits, and uncertain delivery without retries or redirects.
 Confirmation tests cover event matching, readiness, observation deadlines, and
 interaction between WebSocket evidence and the HTTP submission response. A2A
 tests cover discovery, live queries against local mocks, rejected operations,
-upstream failures, CLI validation, and blocked routes.
+upstream failures, CLI validation, and blocked routes. Address verification tests
+cover signed challenges, session isolation, expiry and replay prevention. See
+[address verification](docs/identity.md#tests) for browser tests.
 
 Main modules: client (upstream HTTP), information (query response mapping),
 submission (transaction validation and outcomes), confirmation (WebSocket
-observation), agent_api (A2A operations), server (public route boundary), utxo
+observation), agent_api (A2A operations), identity (address proofs and sessions),
+server (public route boundary), utxo
 (Hydra/Pallas decoding), and types (Cardano identifiers).
 The server executable lives in src/bin.

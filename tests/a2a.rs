@@ -1,5 +1,5 @@
 use axum::{Router, body::Body, extract::State, response::Response, routing::get};
-use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, server};
+use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, TradeStore, server};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use std::{
@@ -96,9 +96,10 @@ async fn setup(options: HttpOptions) -> (Mock, Running, Running) {
         options,
     )
     .unwrap();
+    let trade_store = Arc::new(Mutex::new(TradeStore::default()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = server::router_with_a2a(client, &url);
+    let app = server::router_with_a2a(client, &url, trade_store).unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (mock, upstream, Running { url, task })
 }
@@ -141,8 +142,18 @@ async fn discovery_and_fresh_head_queries_use_a2a_messages() {
             .contains("max-age")
     );
     let card: Value = response.json().await.unwrap();
-    assert_eq!(card["skills"].as_array().unwrap().len(), 1);
-    assert_eq!(card["skills"][0]["id"], "head-state");
+    let skills = card["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 2);
+    assert!(skills.iter().any(|skill| skill["id"] == "head-state"));
+    let menu = skills.iter().find(|skill| skill["id"] == "menu").unwrap();
+    let examples: Vec<Value> = menu["examples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|example| serde_json::from_str(example.as_str().unwrap()).unwrap())
+        .collect();
+    assert!(examples.contains(&json!({"operation":"menu"})));
+    assert!(examples.contains(&json!({"operation":"menu","input":"1"})));
     assert_eq!(
         card["supportedInterfaces"][0]["url"]
             .as_str()
@@ -176,6 +187,186 @@ async fn discovery_and_fresh_head_queries_use_a2a_messages() {
         assert_eq!(data["readyToFanout"], wire["contents"]["readyToFanoutSent"]);
     }
     assert_eq!(mock.calls(), heads.as_object().unwrap().len());
+}
+
+#[tokio::test]
+async fn browsing_offers_keeps_the_action_menu_and_context() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let mut body = request();
+    body["message"]["parts"][0]["data"] = json!({"operation":"menu"});
+    let (status, initial) = send(&app, &body).await;
+    assert_eq!(status, 200, "{initial}");
+    let menu = &initial["message"]["parts"][0]["data"];
+    assert_eq!(menu["options"].as_array().unwrap().len(), 3);
+    assert_eq!(menu["options"][0]["number"].as_f64(), Some(1.0));
+    assert_eq!(menu["options"][0]["description"], "Browse trade offers");
+
+    for input in ["1", " 1\n"] {
+        body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
+        let (status, reply) = send(&app, &body).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["message"]["contextId"], "head-conversation");
+        let data = &reply["message"]["parts"][0]["data"];
+        assert_eq!(data["offers"], json!([]));
+        assert_eq!(data["options"], menu["options"]);
+        assert_eq!(data["prompt"], menu["prompt"]);
+        assert!(data.get("error").is_none());
+    }
+    assert_eq!(mock.calls(), 0);
+}
+
+#[tokio::test]
+async fn invalid_menu_input_returns_the_same_choices_without_executing_an_action() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let mut body = request();
+    body["message"]["parts"][0]["data"] = json!({"operation":"menu"});
+    let (status, initial) = send(&app, &body).await;
+    assert_eq!(status, 200, "{initial}");
+    let menu = &initial["message"]["parts"][0]["data"];
+
+    for input in ["", " ", "4", "01", "1 please", "buy"] {
+        body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
+        let (status, reply) = send(&app, &body).await;
+        assert_eq!(status, 200, "input {input:?}: {reply}");
+        assert_eq!(reply["message"]["contextId"], "head-conversation");
+        let data = &reply["message"]["parts"][0]["data"];
+        assert_eq!(data["options"], menu["options"]);
+        assert_eq!(data["prompt"], menu["prompt"]);
+        assert_eq!(data["error"], "Choose one of the displayed numbers");
+        assert!(data.get("offers").is_none());
+    }
+    assert_eq!(mock.calls(), 0);
+}
+
+#[tokio::test]
+async fn address_onboarding_is_scoped_single_use_and_never_calls_hydra() {
+    use pallas_addresses::{Network, ShelleyAddress, ShelleyDelegationPart, ShelleyPaymentPart};
+    use pallas_crypto::{hash::Hasher, key::ed25519::SecretKey};
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let mut message = request();
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"2"});
+    let (status, response) = send(&app, &message).await;
+    assert_eq!(status, 200);
+    let data = &response["message"]["parts"][0]["data"];
+    let session = data["sessionToken"].as_str().unwrap();
+    let link = data["verificationUrl"].as_str().unwrap();
+    assert!(!link.contains(session));
+    let client = Client::new();
+    let page = client.get(link).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    let key = SecretKey::from([17; 32]);
+    let address = ShelleyAddress::new(
+        Network::Testnet,
+        ShelleyPaymentPart::Key(Hasher::<224>::hash(key.public_key().as_ref())),
+        ShelleyDelegationPart::Null,
+    )
+    .to_bech32()
+    .unwrap();
+    let endpoint = format!("{link}challenge");
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .json(&json!({"address":address}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .header("origin", "https://other.example")
+            .json(&json!({"address":address}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .header("origin", &app.url)
+            .json(&json!({"address":address,"secretKey":"never accept this"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    let challenge: Value = client
+        .post(&endpoint)
+        .header("origin", &app.url)
+        .json(&json!({"address":address}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let payload = hex::decode(challenge["payloadHex"].as_str().unwrap()).unwrap();
+    let proof = json!({"kind":"keyFile","publicKey":hex::encode(key.public_key().as_ref()),"signature":hex::encode(key.sign(payload).as_ref())});
+    assert_eq!(
+        client
+            .post(format!("{link}proof"))
+            .header("origin", &app.url)
+            .json(&proof)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .post(format!("{link}proof"))
+            .header("origin", &app.url)
+            .json(&proof)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        410
+    );
+    for path in ["", "request", "csl.wasm", "identity.js"] {
+        assert_eq!(
+            client
+                .get(format!("{link}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            410
+        );
+    }
+    message["message"]["parts"][0]["data"] =
+        json!({"operation":"menu","input":"3","sessionToken":session});
+    let (status, verified) = send(&app, &message).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        verified["message"]["parts"][0]["data"]["identity"]["address"],
+        address
+    );
+    message["message"]["contextId"] = json!("different-context");
+    assert!(send(&app, &message).await.0.is_client_error());
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"3"});
+    let (_, anonymous) = send(&app, &message).await;
+    assert_eq!(
+        anonymous["message"]["parts"][0]["data"]["identity"]["status"],
+        "notConnected"
+    );
+    assert_eq!(mock.calls(), 0);
 }
 
 #[tokio::test]
@@ -248,6 +439,9 @@ async fn invalid_operations_and_messages_never_contact_hydra() {
         json!([{"data":{"operation":"utxos"}}]),
         json!([{"data":{"operation":"head-state","cborHex":"00"}}]),
         json!([{"data":{"operation":"head-state","nodeUrl":"http://untrusted"}}]),
+        json!([{"data":{"operation":"menu","input":1}}]),
+        json!([{"data":{"operation":"menu","input":true}}]),
+        json!([{"data":{"operation":"menu","input":"1","tradeId":"unexpected"}}]),
         json!([{"data":{"operation":123}}]),
         json!([{"data":{"operation":"head-state"},"mediaType":"text/plain"}]),
     ] {

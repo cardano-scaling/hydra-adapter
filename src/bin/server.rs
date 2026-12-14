@@ -1,6 +1,10 @@
 use clap::Parser;
-use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, server};
-use std::{net::SocketAddr, time::Duration};
+use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, TradeStore, server};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 #[derive(Parser)]
 #[command(version, about = "Serve the Hydra agent workflow over A2A HTTP")]
@@ -22,6 +26,8 @@ struct Args {
     max_response_bytes: usize,
     #[arg(long, env = "HYDRA_A2A_URL", value_parser= parse_a2a_url)]
     a2a_url: url::Url,
+    #[arg(long, env = "HYDRA_NETWORK", value_enum, default_value = "preview")]
+    network: hydra_adapter::signing::SigningNetwork,
 }
 
 #[tokio::main]
@@ -60,7 +66,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?;
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("Hydra A2A listening on {}", listener.local_addr()?);
-    let app = server::router_with_signing(client, args.a2a_url.as_str(), signing);
+    let trade_store = Arc::new(Mutex::new(TradeStore::default()));
+    let app = server::router_with_signing(
+        client,
+        args.a2a_url.as_str(),
+        signing,
+        trade_store,
+        args.network,
+    )?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;

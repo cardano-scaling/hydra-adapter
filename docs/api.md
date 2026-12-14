@@ -1,7 +1,7 @@
 # Agent API
 
-The public API is a restricted A2A 1.0 HTTP+JSON interface. It supports one
-always-available application operation: `head-state`. When started with
+The public API is a restricted A2A 1.0 HTTP+JSON interface. It supports two
+always-available application operations: `head-state` and `menu`. When started with
 `--signing-request`, it also supports `signing-status` for the operator-prepared
 transaction. Hydra access happens through internal Rust
 methods. There is no public raw-node proxy or generic transaction submission.
@@ -10,15 +10,16 @@ methods. There is no public raw-node proxy or generic transaction submission.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET (or HEAD) | `/.well-known/agent-card.json` | Discover the service and its Head-state skill |
+| GET (or HEAD) | `/.well-known/agent-card.json` | Discover the service and its supported skills |
 | POST | `/message:send` | Execute an approved application operation |
 
-With signing disabled, all other paths return `404`, including `/health`, `/v1/*`, `/message:stream`,
+Address-verification browser routes are listed below. Apart from those and the
+optional signing routes, all other paths return `404`, including `/health`, `/v1/*`, `/message:stream`,
 `/message/send`, task/push routes, and tenant-prefixed SDK routes. Wrong methods
 on supported paths return `405` with `Allow`. Query parameters return `400`;
 send protocol version information in the `A2A-Version` header.
 
-The Agent Card advertises HTTP+JSON version 1.0 and the `head-state` skill with
+The Agent Card advertises HTTP+JSON version 1.0 and the `head-state` and `menu` skills with
 JSON input/output. A2A streaming, push notifications, and extended cards are not
 advertised. SDK routes for those features are blocked at the public boundary.
 
@@ -68,6 +69,102 @@ The response preserves the conversation context and has its own message ID. It
 is not a task or a streamed result. This operation does not create a trade,
 reserve funds, sign anything, or submit a transaction.
 
+## Trade menu
+
+Use the same A2A message envelope with this data part to open the menu:
+
+```json
+{"operation":"menu"}
+```
+
+The response's `message.parts[0].data` contains:
+
+```json
+{
+  "prompt": "Select an action:",
+  "options": [
+    {"number": 1, "description": "Browse trade offers"},
+    {"number": 2, "description": "Connect address"},
+    {"number": 3, "description": "Check address status"}
+  ],
+  "sessionToken": "opaque-private-session-token",
+  "identity": {"status": "notConnected"}
+}
+```
+
+Display the choices to the user. Forward their reply unchanged as a JSON string:
+
+```json
+{"operation":"menu","input":"1","sessionToken":"opaque-private-session-token"}
+```
+
+Reuse the response's `contextId` and `sessionToken`, and send a fresh `messageId`.
+The context ID alone does not authenticate a session. Missing `sessionToken`
+creates a new guest session; an invalid, expired or context-mismatched token
+returns an A2A error. Treat the token as a bearer credential, keep it out of
+shared logs and other conversations, and never send it to the browser page.
+The adapter
+trims surrounding whitespace and accepts only the exact displayed choice.
+Selecting `"1"` returns the same prompt and options with an `offers` field
+containing UUID strings for trades currently in the Offered state. It reads the
+shared in-memory store without calling Hydra or changing a trade. These IDs are
+not menu numbers or details of the assets for sale.
+
+Other strings, including empty input, return HTTP `200` with the same menu and
+`"error":"Choose one of the displayed numbers"` in the message data. They do not
+execute an action or include an `offers` result. Missing input (or `null`) opens
+the menu without an error. Numeric input such as `1` and unknown command fields
+are malformed requests and produce A2A errors instead.
+
+The server starts with an empty store and cannot yet publish offers through A2A,
+so browsing currently returns `"offers":[]`. Deposited Head assets do not
+automatically become offers. This menu does not yet create, accept or cancel
+trades or handle deposits.
+
+Selecting `"2"` returns a `verificationUrl` and `verificationExpiresAt` (Unix
+seconds). Give the link to the user, who enters an address and proves control in
+the browser. Never request private keys in chat or agent tools. Repeating `"2"`
+while verification is pending returns the same link. An expired or cancelled
+request can be replaced by selecting `"2"` again.
+
+Selecting `"3"` reads the session's `identity`. Status is `notConnected`,
+`pending`, `expired`, `cancelled`, or `verified`. A verified identity includes
+`participantId`, `address` and `network`; choice 2 is then removed. One address
+is allowed per session. To use another address, start a new session. No wallet
+balance or Hydra query happens during verification.
+
+Sessions expire eight hours after creation, are limited to 1,024 per process,
+and are lost on restart. Verification links expire after five minutes or at
+session expiry, whichever comes first. Proofs are single use and bound to the
+service origin, participant and address. Invalid signatures do not verify the
+session or consume the challenge. See [the walkthrough](identity.md).
+
+## Address-verification browser routes
+
+These routes serve only a pending verification link issued by menu choice 2:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/identity/{token}/` | Connect wallet or enter address, review and sign a challenge |
+| GET | `/identity/{token}/request` | Participant, network and expiry |
+| POST | `/identity/{token}/challenge` | Prepare a challenge for `{ "address": "addr…" }` |
+| POST | `/identity/{token}/proof` | Verify a public key and signature |
+| POST | `/identity/{token}/cancel` | Cancel verification |
+| GET | `/identity/{token}/{asset}` | Fixed local page assets |
+
+Browser tokens are distinct from agent session tokens. Unknown tokens return
+404; completed, expired and cancelled links return 410 while their session is
+retained. Replaced or purged tokens return 404. POST requires an Origin matching
+the configured service origin. Body size is limited to 32 KiB; responses use
+no-store, no-referrer and a restrictive Content Security Policy.
+
+The page submits either `{ "kind": "wallet", "signature": "COSE_Sign1 hex",
+"key": "COSE_Key hex" }`, or `{ "kind": "keyFile", "publicKey": "32-byte hex",
+"signature": "64-byte hex" }`. The latter signs the exact decoded `payloadHex`
+returned by the challenge endpoint. The server checks the signature and that the
+public key matches the address's payment credential. Only Shelley addresses with
+a key payment credential are supported. A key file never belongs in a request.
+
 ## Head information
 
 Each request calls the configured hydra-node's `GET /head`. No Head response is
@@ -103,7 +200,9 @@ no automatic retries of this operation in the adapter.
 
 ## Workflow boundary
 
-Without a signing manifest, only the Head-state operation is available. UTxO queries, protocol parameters, transaction submission and snapshot
+Without a signing manifest, Head-state, offer browsing and address verification
+are available.
+UTxO queries, protocol parameters, transaction submission and snapshot
 confirmation remain internal Rust capabilities. Future A2A trade operations must
 check participant authorization, current trade state, approved transaction terms
 and signatures before invoking them. Those trade rules are not implemented yet.
@@ -113,7 +212,9 @@ are removed. The optional signing page accepts CBOR only for its bound request. 
 the future trade workflow. No A2A task subscriptions or reconnection recovery are
 implemented in this milestone.
 
-The local read-only prototype has no participant authentication. Loopback is the
+Address verification authenticates a payment address for its agent session.
+Head-state and offer browsing remain public. The operator-prepared signing
+workflow is separate and does not yet use participant sessions. Loopback is the
 default listener. Deployment must restrict access to hydra-node separately if
 agents must not be able to bypass the adapter by contacting the node directly.
 

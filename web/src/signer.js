@@ -75,6 +75,25 @@ export function signKeyFile(CSL, cbor, text, expectedSigner) {
   });
 }
 
+export function signOwnershipKeyFile(CSL, payloadHex, text, expectedSigner) {
+  if (!/^(?:[0-9a-f]{2})+$/i.test(payloadHex) || payloadHex.length > 16384)
+    throw new Error('Invalid ownership challenge.');
+  return resources((keep) => {
+    const key = cliKey(CSL, text, keep);
+    const publicKey = keep(key.to_public());
+    if (keep(publicKey.hash()).to_hex() !== expectedSigner)
+      throw new Error('This key does not control the selected address.');
+    const payload = Uint8Array.from(payloadHex.match(/../g), (pair) =>
+      parseInt(pair, 16),
+    );
+    return {
+      kind: 'keyFile',
+      publicKey: publicKey.to_hex(),
+      signature: keep(key.sign(payload)).to_hex(),
+    };
+  });
+}
+
 export function mergeWalletWitnesses(CSL, cbor, witnessesHex, expectedSigner) {
   return resources((keep) => {
     const tx = keep(CSL.FixedTransaction.from_hex(cbor));

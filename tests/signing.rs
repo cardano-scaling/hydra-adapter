@@ -1,6 +1,6 @@
 use axum::{Json, Router, routing::post};
 use hydra_adapter::{
-    HttpOptions, HydraClient, HydraConfig, server,
+    HttpOptions, HydraClient, HydraConfig, TradeStore, server,
     signing::{PreparedSigningRequest, SigningSession},
 };
 use serde_json::{Value, json};
@@ -75,7 +75,15 @@ async fn setup(
     let url = format!("http://{}", listener.local_addr().unwrap());
     let request: PreparedSigningRequest = serde_json::from_value(json!({"cborHex":fixture()["cborHex"], "network":"preview", "target":target, "expectedSigners":[fixture()["signerHashes"][0]]})).unwrap();
     let session = SigningSession::new(request, &url, Duration::from_secs(60)).unwrap();
-    let app = server::router_with_signing(client, &url, Some(session.clone()));
+    let trade_store = Arc::new(Mutex::new(TradeStore::default()));
+    let app = server::router_with_signing(
+        client,
+        &url,
+        Some(session.clone()),
+        trade_store,
+        hydra_adapter::signing::SigningNetwork::Preview,
+    )
+    .unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (upstream, Running { url, task }, session, calls)
 }
@@ -339,7 +347,15 @@ async fn completed_l2_request_uses_newtx_http_and_reports_confirmation() {
         node_url: proxy.url.clone(),
     })
     .unwrap();
-    let app = server::router_with_signing(client, &url, Some(session.clone()));
+    let trade_store = Arc::new(Mutex::new(TradeStore::default()));
+    let app = server::router_with_signing(
+        client,
+        &url,
+        Some(session.clone()),
+        trade_store,
+        hydra_adapter::signing::SigningNetwork::Preview,
+    )
+    .unwrap();
     let _running = Running {
         url: url.clone(),
         task: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),

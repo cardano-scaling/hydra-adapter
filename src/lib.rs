@@ -7,12 +7,10 @@ mod submission;
 pub use submission::{SubmissionOutcome, SubmissionRequest, SubmissionUncertainty};
 mod agent_api;
 mod confirmation;
-// The trade model is still an isolated prototype, exercised by its unit tests.
-#[cfg(test)]
+mod identity;
 mod trade_store;
 mod types;
 mod utxo;
-#[cfg(test)]
 mod workflow;
 pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 
@@ -22,6 +20,7 @@ pub use information::{
     AssetAmount, HeadInformation, HeadStateKind, OutputInformation, ProtocolParameters, UtxoFilter,
     UtxoInformation,
 };
+pub use trade_store::TradeStore;
 pub use types::{HeadId, HydraConfig, TxId, TxIn, TxInParseError};
 
 #[cfg(test)]

@@ -1,7 +1,18 @@
-import { loadCsl, signKeyFile } from './signer.js';
+import { loadCsl, signKeyFile, signOwnershipKeyFile } from './signer.js';
 self.onmessage = async ({ data }) => {
   try {
     const CSL = await loadCsl();
+    if (data.operation === 'ownership') {
+      self.postMessage({
+        proof: signOwnershipKeyFile(
+          CSL,
+          data.payloadHex,
+          data.keyFile,
+          data.expectedSigner,
+        ),
+      });
+      return;
+    }
     const cborHex = signKeyFile(
       CSL,
       data.cborHex,

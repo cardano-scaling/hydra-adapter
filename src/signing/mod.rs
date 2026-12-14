@@ -1,6 +1,6 @@
 //! One operator-approved transaction, with a separate single-use link per signer.
 mod transaction;
-mod web;
+pub(crate) mod web;
 
 use crate::{HeadId, HydraClient, SubmissionRequest};
 use pallas_crypto::hash::Hash;
@@ -22,7 +22,7 @@ pub enum SigningTarget {
     },
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum SigningNetwork {
     Mainnet,

@@ -1,4 +1,9 @@
-use crate::HydraClient;
+use crate::{
+    HydraClient,
+    identity::{IdentityError, IdentitySessions, UserAction, parse_user_action},
+    trade_store::TradeStore,
+    workflow::TradeId,
+};
 use a2a::{
     A2AError, AgentCapabilities, AgentCard, AgentInterface, AgentSkill, StreamResponse,
     TRANSPORT_PROTOCOL_HTTP_JSON,
@@ -9,30 +14,41 @@ use a2a_server::{
 };
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 struct HydraAgent {
     client: HydraClient,
     signing: Option<crate::signing::SigningSession>,
+    trades: Arc<Mutex<TradeStore>>,
+    identities: IdentitySessions,
 }
 
 impl HydraAgent {
-    fn new(client: HydraClient, signing: Option<crate::signing::SigningSession>) -> Self {
-        Self { client, signing }
+    fn new(
+        client: HydraClient,
+        signing: Option<crate::signing::SigningSession>,
+        trade_store: Arc<Mutex<TradeStore>>,
+        identities: IdentitySessions,
+    ) -> Self {
+        Self {
+            client,
+            signing,
+            trades: trade_store,
+            identities,
+        }
     }
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Operation {
-    HeadState,
-    SigningStatus,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgentRequest {
-    operation: Operation,
+#[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
+enum AgentRequest {
+    HeadState {},
+    SigningStatus {},
+    Menu {
+        input: Option<String>,
+        #[serde(rename = "sessionToken")]
+        session_token: Option<String>,
+    },
 }
 
 impl AgentExecutor for HydraAgent {
@@ -42,14 +58,17 @@ impl AgentExecutor for HydraAgent {
     ) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
         let client = self.client.clone();
         let signing = self.signing.clone();
+        let trades = Arc::clone(&self.trades);
+        let identities = self.identities.clone();
         futures_util::stream::once(async move {
             let message = match ctx.message {
                 Some(message) => message,
                 None => return Err(A2AError::invalid_params("Message is required")),
             };
             let request = decode_request(&message)?;
-            match request.operation {
-                Operation::SigningStatus => {
+
+            match request {
+                AgentRequest::SigningStatus {} => {
                     let signing = signing.ok_or_else(|| {
                         A2AError::invalid_params("No signing request is configured")
                     })?;
@@ -60,13 +79,34 @@ impl AgentExecutor for HydraAgent {
                     reply.context_id = Some(ctx.context_id);
                     Ok(StreamResponse::Message(reply))
                 }
-                Operation::HeadState => {
+                AgentRequest::HeadState {} => {
                     let head = client
                         .head()
                         .await
                         .map_err(|err| A2AError::internal(err.to_string()))?;
                     let data = serde_json::to_value(head)
                         .map_err(|err| A2AError::internal(err.to_string()))?;
+                    let mut reply =
+                        a2a::Message::new(a2a::Role::Agent, vec![a2a::Part::data(data)]);
+                    reply.context_id = Some(ctx.context_id);
+                    Ok(StreamResponse::Message(reply))
+                }
+                AgentRequest::Menu {
+                    input,
+                    session_token,
+                } => {
+                    let mut data = identities
+                        .menu(&ctx.context_id, session_token.as_deref(), input.as_deref())
+                        .map_err(|error| match error {
+                            IdentityError::Invalid(message) => A2AError::invalid_params(message),
+                            _ => A2AError::internal("Identity sessions are unavailable"),
+                        })?;
+                    if input.as_deref().and_then(parse_user_action)
+                        == Some(UserAction::BrowseOffers)
+                    {
+                        data["offers"] = serde_json::to_value(offer_ids(&trades)?)
+                            .map_err(|error| A2AError::internal(error.to_string()))?;
+                    }
                     let mut reply =
                         a2a::Message::new(a2a::Role::Agent, vec![a2a::Part::data(data)]);
                     reply.context_id = Some(ctx.context_id);
@@ -97,8 +137,32 @@ fn head_skill() -> AgentSkill {
     }
 }
 
+fn menu_skill() -> AgentSkill {
+    AgentSkill {
+        id: "menu".to_string(),
+        name: "Trade menu".to_string(),
+        description: "Browse offers and verify an address through numbered actions. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
+            .to_string(),
+        tags: vec!["hydra".to_string(), "menu".to_string()],
+        examples: Some(vec![
+            r#"{"operation":"menu"}"#.to_owned(),
+            r#"{"operation":"menu","input": "1"}"#.to_owned(),
+        ]),
+        input_modes: None,
+        output_modes: None,
+        security_requirements: None,
+    }
+}
+
+fn offer_ids(trades: &Mutex<TradeStore>) -> Result<Vec<TradeId>, A2AError> {
+    let trade_offers = trades
+        .lock()
+        .map_err(|_| A2AError::internal("Failed to lock trade store".to_string()))?;
+    Ok(trade_offers.offers().map(|trade| trade.id()).collect())
+}
+
 pub(crate) fn agent_card(endpoint_url: &str, signing: bool) -> AgentCard {
-    let mut skills = vec![head_skill()];
+    let mut skills = vec![head_skill(), menu_skill()];
     if signing {
         skills.push(AgentSkill {
             id: "signing-status".into(), name: "Prepared transaction signing".into(),
@@ -135,8 +199,10 @@ pub(crate) fn discovery_router(endpoint_url: &str, signing: bool) -> axum::Route
 pub(crate) fn request_router(
     client: HydraClient,
     signing: Option<crate::signing::SigningSession>,
+    trade_store: Arc<Mutex<TradeStore>>,
+    identities: IdentitySessions,
 ) -> axum::Router {
-    let executor = HydraAgent::new(client, signing);
+    let executor = HydraAgent::new(client, signing, trade_store, identities);
     let task_store = InMemoryTaskStore::new();
     let handler = Arc::new(
         DefaultRequestHandler::new(executor, task_store)
@@ -157,5 +223,112 @@ fn decode_request(message: &a2a::Message) -> Result<AgentRequest, A2AError> {
             AgentRequest::deserialize(data).map_err(|err| A2AError::invalid_params(err.to_string()))
         }
         _ => Err(A2AError::invalid_params("JSON data part is required")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HydraAgent, UserAction, offer_ids, parse_user_action};
+    use crate::{
+        HydraClient, HydraConfig, TradeStore,
+        workflow::{ParticipantId, TradeRole, TradeState},
+    };
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn menu_action_accepts_the_displayed_number_with_surrounding_whitespace() {
+        for input in ["1", " 1 ", "\t1\n"] {
+            assert_eq!(parse_user_action(input), Some(UserAction::BrowseOffers));
+        }
+    }
+
+    #[test]
+    fn menu_action_rejects_text_and_unoffered_numbers() {
+        for input in [
+            "", " ", "0", "4", "01", "+1", "1.0", "1 please", "buy", "1 2",
+        ] {
+            assert_eq!(parse_user_action(input), None, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn offer_ids_returns_owned_results_and_reflects_store_updates() {
+        let store = Mutex::new(TradeStore::default());
+        assert!(offer_ids(&store).unwrap().is_empty());
+        let seller = ParticipantId::new();
+        let id = store.lock().unwrap().create_trade(seller);
+
+        let offered = offer_ids(&store).unwrap();
+        assert_eq!(offered, vec![id]);
+        assert_eq!(
+            serde_json::to_value(&offered).unwrap(),
+            serde_json::json!([id])
+        );
+
+        store.lock().unwrap().cancel(&id, seller).unwrap();
+
+        assert!(offer_ids(&store).unwrap().is_empty());
+        assert_eq!(offered, vec![id]);
+        assert!(store.lock().unwrap().get(&id).is_some());
+    }
+
+    #[test]
+    fn offer_ids_reports_a_poisoned_store_as_an_error() {
+        let store = Mutex::new(TradeStore::default());
+        let panic = std::panic::catch_unwind(|| {
+            let _guard = store.lock().unwrap();
+            panic!("simulate a panic while updating the store");
+        });
+
+        assert!(panic.is_err());
+        assert!(store.is_poisoned());
+        assert!(offer_ids(&store).is_err());
+    }
+
+    #[test]
+    fn agents_share_existing_trades_and_recreation_preserves_changes() {
+        let client = HydraClient::new(HydraConfig {
+            node_url: "http://127.0.0.1:1".into(),
+        })
+        .unwrap();
+        let seller = ParticipantId::new();
+        let buyer = ParticipantId::new();
+        let store = Arc::new(Mutex::new(TradeStore::default()));
+        let id = store.lock().unwrap().create_trade(seller);
+        let identities = crate::identity::IdentitySessions::new(
+            "http://localhost:8080",
+            crate::signing::SigningNetwork::Preview,
+        )
+        .unwrap();
+        let first = HydraAgent::new(client.clone(), None, Arc::clone(&store), identities.clone());
+        let second = HydraAgent::new(client.clone(), None, Arc::clone(&store), identities.clone());
+
+        first
+            .trades
+            .lock()
+            .unwrap()
+            .accept_trade(&id, buyer)
+            .unwrap();
+
+        {
+            let trades = second.trades.lock().unwrap();
+            let trade = trades.get(&id).unwrap();
+            assert_eq!(trade.state(), TradeState::Agreed);
+            assert_eq!(trade.role_of(buyer), Some(TradeRole::Buyer));
+        }
+        drop(first);
+        drop(second);
+
+        let recreated = HydraAgent::new(client, None, Arc::clone(&store), identities);
+        recreated
+            .trades
+            .lock()
+            .unwrap()
+            .cancel(&id, seller)
+            .unwrap();
+        assert_eq!(
+            store.lock().unwrap().get(&id).unwrap().state(),
+            TradeState::Cancelled
+        );
     }
 }

@@ -1,7 +1,12 @@
 //! Public A2A boundary. Hydra query and submission methods stay inside the service.
+use std::sync::{Arc, Mutex};
+
 use crate::{
     HydraClient,
     agent_api::{discovery_router, request_router},
+    identity::IdentitySessions,
+    signing::SigningNetwork,
+    trade_store::TradeStore,
 };
 use axum::{
     Json, Router,
@@ -12,25 +17,40 @@ use axum::{
 };
 use serde_json::json;
 
-pub fn router_with_a2a(client: HydraClient, endpoint_url: &str) -> Router {
-    router_with_signing(client, endpoint_url, None)
+pub fn router_with_a2a(
+    client: HydraClient,
+    endpoint_url: &str,
+    trade_store: Arc<Mutex<TradeStore>>,
+) -> Result<Router, String> {
+    router_with_signing(
+        client,
+        endpoint_url,
+        None,
+        trade_store,
+        SigningNetwork::Preview,
+    )
 }
 
 pub fn router_with_signing(
     client: HydraClient,
     endpoint_url: &str,
     signing: Option<crate::signing::SigningSession>,
-) -> Router {
+    trade_store: Arc<Mutex<TradeStore>>,
+    network: SigningNetwork,
+) -> Result<Router, String> {
+    let identities = IdentitySessions::new(endpoint_url, network)?;
+    let onboarding = identities.router();
     let browser = signing
         .as_ref()
         .map(|session| session.router(client.clone()));
     let agents = discovery_router(endpoint_url, signing.is_some())
-        .merge(request_router(client, signing))
+        .merge(request_router(client, signing, trade_store, identities))
         .layer(middleware::from_fn(agent_boundary));
-    match browser {
-        Some(browser) => agents.merge(browser),
-        None => agents,
-    }
+    let app = agents.merge(onboarding);
+    Ok(match browser {
+        Some(browser) => app.merge(browser),
+        None => app,
+    })
 }
 
 async fn agent_boundary(request: Request, next: Next) -> Response {

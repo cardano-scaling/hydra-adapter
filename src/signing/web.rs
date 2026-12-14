@@ -33,11 +33,15 @@ pub(super) fn router(session: SigningSession, client: HydraClient) -> Router {
         .layer(DefaultBodyLimit::max(
             super::transaction::MAX_TX_BYTES * 2 + 1024,
         ))
-        .layer(middleware::from_fn_with_state(origin, boundary))
+        .route_layer(middleware::from_fn_with_state(origin, boundary))
         .with_state(WebState { session, client })
 }
 
-async fn boundary(State(origin): State<String>, request: Request, next: Next) -> Response {
+pub(crate) async fn boundary(
+    State(origin): State<String>,
+    request: Request,
+    next: Next,
+) -> Response {
     let mut response = if request.uri().query().is_some() {
         WebError::Invalid("query parameters are not supported".into()).into_response()
     } else if request.method() == Method::POST
@@ -49,7 +53,7 @@ async fn boundary(State(origin): State<String>, request: Request, next: Next) ->
     {
         (
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"origin does not match signing service"})),
+            Json(json!({"error":"origin does not match service"})),
         )
             .into_response()
     } else {
@@ -118,7 +122,7 @@ async fn asset(
     }
 }
 
-fn file(content_type: &'static str, bytes: &'static [u8]) -> Response {
+pub(crate) fn file(content_type: &'static str, bytes: &'static [u8]) -> Response {
     ([(header::CONTENT_TYPE, content_type)], Body::from(bytes)).into_response()
 }
 

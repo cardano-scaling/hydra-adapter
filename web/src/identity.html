@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Connect address · Hydra adapter</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./identity.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="eyebrow">HYDRA ADAPTER</div>
+        <h1>Connect your address</h1>
+        <p>
+          Prove control of an address for your agent session. This signs a
+          message, not a transaction. It does not move funds or authorize
+          transaction signatures.
+        </p>
+      </header>
+      <p id="status" role="status" aria-live="polite">
+        Loading verification request…
+      </p>
+      <div id="controls" hidden>
+        <section>
+          <h2>Your session</h2>
+          <dl>
+            <dt>Network</dt>
+            <dd id="network"></dd>
+            <dt>Participant</dt>
+            <dd id="participant"></dd>
+            <dt>Verification deadline</dt>
+            <dd id="expiry"></dd>
+          </dl>
+          <p>
+            Only continue if your agent gave you this link for your current
+            conversation.
+          </p>
+        </section>
+        <section>
+          <h2>Choose an address</h2>
+          <fieldset id="address-controls">
+            <label for="wallet">Browser wallet</label
+            ><select id="wallet"></select>
+            <button id="connect" type="button">Connect wallet</button>
+            <label for="addresses">Wallet addresses</label
+            ><select id="addresses">
+              <option value="">Choose an address or enter one below</option>
+            </select>
+            <label for="address">Payment address</label
+            ><input
+              id="address"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              maxlength="256"
+              placeholder="addr_test1… or addr1…"
+            />
+            <p>
+              For a CLI key file, enter its address here. The file is read
+              locally after you approve the challenge; it is never uploaded.
+            </p>
+            <button id="prepare" type="button">
+              Review ownership challenge
+            </button>
+          </fieldset>
+        </section>
+        <section id="review" hidden>
+          <h2>Review and approve</h2>
+          <pre id="challenge"></pre>
+          <label class="approval"
+            ><input id="approve" type="checkbox" /> I want to connect this
+            address to the agent session shown above.</label
+          >
+          <fieldset id="methods" disabled>
+            <button id="wallet-sign" type="button">Verify with wallet</button>
+            <label for="key-file"
+              >Or select your Cardano CLI payment signing-key file</label
+            >
+            <input
+              id="key-file"
+              type="file"
+              accept=".skey,.json,application/json"
+            />
+            <button id="file-sign" type="button">Verify with key file</button>
+          </fieldset>
+        </section>
+        <button id="cancel" type="button" class="secondary">
+          Cancel verification
+        </button>
+      </div>
+      <p><a href="./license.txt">Third-party licenses</a></p>
+    </main>
+  </body>
+</html>

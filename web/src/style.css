@@ -81,6 +81,12 @@ input[type='file'] {
   width: 100%;
   box-sizing: border-box;
 }
+input[type='text'] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.7rem;
+  font: inherit;
+}
 button {
   background: #9ce0c9;
   color: #102329;

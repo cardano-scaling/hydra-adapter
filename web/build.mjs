@@ -8,6 +8,8 @@ for (const name of [
   'app.js',
   'signer.js',
   'worker.js',
+  'identity.html',
+  'identity.js',
 ]) {
   await copyFile(`src/${name}`, `dist/${name}`);
 }
