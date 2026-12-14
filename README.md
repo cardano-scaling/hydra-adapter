@@ -91,8 +91,9 @@ access to GitHub and the adapter.
 It contains the request format and workflow, with direct links to additional
 instructions when needed. Open the service's menu and show its actual choices.
 
-Choose **2** to verify an address, **3** to check verification, and **4** to view
-its L2 funds. **1** browses offers. Forward your menu number unchanged; unavailable
+Choose **1** for Head status, **2** to browse offers, **3** to verify an address,
+**4** to check verification, and **5** to view its L2 funds.
+Forward your menu number unchanged; unavailable
 choices and other text return the menu with an error. Follow the
 [address verification guide](docs/identity.md) for the wallet and key-file steps.
 

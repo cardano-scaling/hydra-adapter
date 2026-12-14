@@ -103,6 +103,21 @@ impl AgentExecutor for HydraAgent {
                             _ => A2AError::internal("Identity sessions are unavailable"),
                         })?;
                     if input.as_deref().and_then(parse_user_action)
+                        == Some(UserAction::ViewHeadStatus)
+                        && data.get("error").is_none()
+                    {
+                        data["head"] = match client.head().await {
+                            Ok(head) => json!({
+                                "status":"available", "state":head.state,
+                                "headId":head.head_id, "readyToFanout":head.ready_to_fanout,
+                            }),
+                            Err(error) => json!({
+                                "status":"unavailable", "code":error.code(),
+                                "message":error.to_string(),
+                            }),
+                        };
+                    }
+                    if input.as_deref().and_then(parse_user_action)
                         == Some(UserAction::BrowseOffers)
                     {
                         data["offers"] = serde_json::to_value(offer_ids(&trades)?)
@@ -182,7 +197,7 @@ fn menu_skill() -> AgentSkill {
     AgentSkill {
         id: "menu".to_string(),
         name: "Trade menu".to_string(),
-        description: "Browse offers, verify an address and view its Head funds through numbered actions. Show unavailable actions with their reason or TODO. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
+        description: "View Head status, browse offers, verify an address and view its Head funds through numbered actions. Copy server-provided labels exactly. Show unavailable actions with their reason or TODO. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
             .to_string(),
         tags: vec!["hydra".to_string(), "menu".to_string()],
         examples: Some(vec![
@@ -279,14 +294,14 @@ mod tests {
     #[test]
     fn menu_action_accepts_the_displayed_number_with_surrounding_whitespace() {
         for input in ["1", " 1 ", "\t1\n"] {
-            assert_eq!(parse_user_action(input), Some(UserAction::BrowseOffers));
+            assert_eq!(parse_user_action(input), Some(UserAction::ViewHeadStatus));
         }
     }
 
     #[test]
     fn menu_action_rejects_text_and_unoffered_numbers() {
         for input in [
-            "", " ", "0", "5", "01", "+1", "1.0", "1 please", "buy", "1 2",
+            "", " ", "0", "6", "10", "01", "+1", "1.0", "1 please", "buy", "1 2",
         ] {
             assert_eq!(parse_user_action(input), None, "input: {input:?}");
         }

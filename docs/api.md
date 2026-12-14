@@ -89,27 +89,32 @@ The response's `message.parts[0].data` contains:
 {
   "prompt": "Select an action:",
   "options": [
-    {"number": 1, "description": "Browse trade offers", "available": true},
-    {"number": 2, "description": "Connect address", "available": true},
-    {"number": 3, "description": "Check address status", "available": true},
-    {"number": 4, "description": "View my funds", "available": false, "reason": "Verify an address first"},
-    {"number": 5, "description": "Deposit from L1", "available": false, "todo": "Find L1 funds and prepare a deposit"},
-    {"number": 6, "description": "Create an offer", "available": false, "todo": "Choose assets and set trade terms"},
-    {"number": 7, "description": "Accept an offer", "available": false, "todo": "Join a trade and review its terms"},
-    {"number": 8, "description": "View my trades", "available": false, "todo": "Show your trades and signing progress"},
-    {"number": 9, "description": "Cancel a trade", "available": false, "todo": "Cancel an eligible trade"}
+    {"number": 1, "label": "[1] View Head status", "description": "View Head status", "available": true},
+    {"number": 2, "label": "[2] Browse trade offers", "description": "Browse trade offers", "available": true},
+    {"number": 3, "label": "[3] Connect address", "description": "Connect address", "available": true},
+    {"number": 4, "label": "[4] Check address status", "description": "Check address status", "available": true},
+    {"number": 5, "label": "[5] View my funds", "description": "View my funds", "available": false, "reason": "Verify an address first"},
+    {"number": 6, "label": "[6] Deposit from L1", "description": "Deposit from L1", "available": false, "todo": "Find L1 funds and prepare a deposit"},
+    {"number": 7, "label": "[7] Create an offer", "description": "Create an offer", "available": false, "todo": "Choose assets and set trade terms"},
+    {"number": 8, "label": "[8] Accept an offer", "description": "Accept an offer", "available": false, "todo": "Join a trade and review its terms"},
+    {"number": 9, "label": "[9] View my trades", "description": "View my trades", "available": false, "todo": "Show your trades and signing progress"},
+    {"number": 10, "label": "[10] Cancel a trade", "description": "Cancel a trade", "available": false, "todo": "Cancel an eligible trade"}
   ],
   "sessionToken": "opaque-private-session-token",
   "identity": {"status": "notConnected"}
 }
 ```
 
-Display the choices to the user. Mark `available: false` entries as disabled,
+Display each server-provided `label` verbatim, including its action number.
+Numbers stay fixed when an option disappears; never renumber by list position.
+In chat, put the choices in a fenced text block to avoid Markdown renumbering.
+The separate `number` and `description` fields remain available to clients.
+Mark `available: false` entries as disabled,
 showing their `reason` or `TODO: {todo}`. Do not offer to execute them. Forward
 their reply unchanged as a JSON string:
 
 ```json
-{"operation":"menu","input":"1","sessionToken":"opaque-private-session-token"}
+{"operation":"menu","input":"2","sessionToken":"opaque-private-session-token"}
 ```
 
 Reuse the response's `contextId` and `sessionToken`, and send a fresh `messageId`.
@@ -119,7 +124,13 @@ returns an A2A error. Treat the token as a bearer credential, keep it out of
 shared logs and other conversations, and never send it to the browser page.
 The adapter
 trims surrounding whitespace and accepts only an available choice.
-Selecting `"1"` returns the same prompt and options with an `offers` field
+Selecting `"1"` queries fresh Head status without requiring address verification.
+The response retains the menu and session, with a `head` field containing
+`status: "available"`, `state`, `headId` and `readyToFanout`. If the query fails,
+`head` contains `status: "unavailable"`, `code` and `message` instead; do not
+treat that as a Head state.
+
+Selecting `"2"` returns the same prompt and options with an `offers` field
 containing UUID strings for trades currently in the Offered state. It reads the
 shared in-memory store without calling Hydra or changing a trade. These IDs are
 not menu numbers or details of the assets for sale.
@@ -136,19 +147,19 @@ so browsing currently returns `"offers":[]`. Deposited Head assets do not
 automatically become offers. This menu does not yet create, accept or cancel
 trades or handle deposits.
 
-Selecting `"2"` returns a `verificationUrl` and `verificationExpiresAt` (Unix
+Selecting `"3"` returns a `verificationUrl` and `verificationExpiresAt` (Unix
 seconds). Give the link to the user, who enters an address and proves control in
-the browser. Never request private keys in chat or agent tools. Repeating `"2"`
+the browser. Never request private keys in chat or agent tools. Repeating `"3"`
 while verification is pending returns the same link. An expired or cancelled
-request can be replaced by selecting `"2"` again.
+request can be replaced by selecting `"3"` again.
 
-Selecting `"3"` reads the session's `identity`. Status is `notConnected`,
+Selecting `"4"` reads the session's `identity`. Status is `notConnected`,
 `pending`, `expired`, `cancelled`, or `verified`. A verified identity includes
-`participantId`, `address` and `network`; choice 2 is then removed. One address
+`participantId`, `address` and `network`; choice 3 is then removed. One address
 is allowed per session. To use another address, start a new session. No wallet
 balance or Hydra query happens during verification.
 
-Selecting `"4"` requires a verified session and returns `funds` for its exact
+Selecting `"5"` requires a verified session and returns `funds` for its exact
 address. The request does not accept an address override. Each selection queries
 Hydra again; it does not reserve inputs or create an offer. Example with no L2
 outputs:
@@ -181,7 +192,7 @@ session or consume the challenge. See [the walkthrough](identity.md).
 
 ## Address-verification browser routes
 
-These routes serve only a pending verification link issued by menu choice 2:
+These routes serve only a pending verification link issued by menu choice 3:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -227,8 +238,9 @@ The SDK maps malformed/unsupported A2A requests to HTTP client errors and an A2A
 `error` envelope. Hydra failures, malformed node responses, timeouts, excessive
 node response sizes, and expected-Head mismatches currently map to A2A internal
 errors (HTTP `500`) for `head-state`, with no successful `message` field.
-The funds menu instead reports these failures in `funds.l2` with
-`status: "unavailable"`, retaining the menu and L1 status. Upstream bodies and
+Menu Head queries instead report these failures in `head`, and funds queries
+in `funds.l2`, with `status: "unavailable"`, retaining the menu. Funds responses
+also retain L1 status. Upstream bodies and
 private node diagnostics are not forwarded.
 
 Errors rejected by the outer route boundary use

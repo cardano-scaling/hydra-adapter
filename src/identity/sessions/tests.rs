@@ -11,7 +11,7 @@ fn setup() -> IdentitySessions {
 }
 
 fn begin(sessions: &IdentitySessions, context: &str) -> (String, String) {
-    let menu = sessions.menu(context, None, Some("2")).unwrap();
+    let menu = sessions.menu(context, None, Some("3")).unwrap();
     let token = menu["sessionToken"].as_str().unwrap().to_owned();
     let browser = menu["verificationUrl"]
         .as_str()
@@ -106,13 +106,13 @@ fn verification_binds_address_to_one_session_and_consumes_the_browser_link() {
             .get_version_num(),
         4
     );
-    assert!(sessions.menu("seller", Some(&token), Some("3")).is_err());
-    assert!(sessions.menu("buyer", Some(&browser), Some("3")).is_err());
+    assert!(sessions.menu("seller", Some(&token), Some("4")).is_err());
+    assert!(sessions.menu("buyer", Some(&browser), Some("4")).is_err());
     assert!(sessions.view(&token).is_err());
     sessions
         .verify(&browser, &key_proof(&key, &challenge))
         .unwrap();
-    let status = sessions.menu("buyer", Some(&token), Some("3")).unwrap();
+    let status = sessions.menu("buyer", Some(&token), Some("4")).unwrap();
     assert_eq!(status["identity"]["status"], "verified");
     assert_eq!(status["identity"]["address"], address(&key));
     assert_eq!(
@@ -120,7 +120,7 @@ fn verification_binds_address_to_one_session_and_consumes_the_browser_link() {
         challenge["participantId"]
     );
     assert_eq!(
-        sessions.menu("seller", Some(&other), Some("3")).unwrap()["identity"]["status"],
+        sessions.menu("seller", Some(&other), Some("4")).unwrap()["identity"]["status"],
         "pending"
     );
     assert!(matches!(
@@ -130,7 +130,7 @@ fn verification_binds_address_to_one_session_and_consumes_the_browser_link() {
     assert!(matches!(sessions.view(&browser), Err(IdentityError::Gone)));
     assert!(
         sessions
-            .menu("buyer", Some(&token), Some("2"))
+            .menu("buyer", Some(&token), Some("3"))
             .unwrap()
             .get("error")
             .is_some()
@@ -283,7 +283,7 @@ fn expiration_and_cancellation_block_proofs_and_allow_new_requests() {
             sessions.verify(&browser, &key_proof(&key, &challenge)),
             Err(IdentityError::Gone)
         ));
-        let renewed = sessions.menu("context", Some(&token), Some("2")).unwrap();
+        let renewed = sessions.menu("context", Some(&token), Some("3")).unwrap();
         assert!(
             !renewed["verificationUrl"]
                 .as_str()

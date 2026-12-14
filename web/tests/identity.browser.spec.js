@@ -131,7 +131,7 @@ test.beforeEach(async () => {
       }
     })
     .toBe(200);
-  session = await menu('2');
+  session = await menu('3');
 });
 
 test.afterEach(async () => {
@@ -174,7 +174,7 @@ for (const extended of [false, true]) {
     await page.locator('#file-sign').click();
     await expect(page.locator('#status')).toContainText('Address verified');
     await expect(page.locator('#controls')).toBeHidden();
-    const verified = await menu('3');
+    const verified = await menu('4');
     expect(verified.identity.status).toBe('verified');
     expect(verified.identity.address).toBe(f.address.to_bech32());
     expect(posted).toHaveLength(2);
@@ -189,7 +189,7 @@ for (const extended of [false, true]) {
     expect((await page.request.get(session.verificationUrl)).status()).toBe(
       410,
     );
-    const independent = await menu('3', null, 'other-conversation');
+    const independent = await menu('4', null, 'other-conversation');
     // Explicitly omit the token rather than reusing this test's authenticated session.
     expect(independent.identity.status).not.toBe('verified');
   });
@@ -261,7 +261,7 @@ test('CIP-30 wallet connects a base address and signs only a message', async ({
   await page.locator('#approve').check();
   await page.locator('#wallet-sign').click();
   await expect(page.locator('#status')).toContainText('Address verified');
-  expect((await menu('3')).identity.address).toBe(f.address.to_bech32());
+  expect((await menu('4')).identity.address).toBe(f.address.to_bech32());
   expect(calls).toBe(0);
 });
 
@@ -295,7 +295,7 @@ test('method choices are explicit and switching clears the key and approval', as
   await page.locator('#prepare').click();
   await expect(page.locator('#approve')).not.toBeChecked();
   await expect(page.locator('#file-sign')).toBeDisabled();
-  expect((await menu('3')).identity.status).toBe('pending');
+  expect((await menu('4')).identity.status).toBe('pending');
   expect(calls).toBe(0);
 });
 
@@ -306,8 +306,8 @@ test('cancel invalidates the browser link and permits a fresh request', async ({
   await expect(page.locator('#controls')).toBeVisible();
   await page.locator('#cancel').click();
   await expect(page.locator('#status')).toContainText('Verification cancelled');
-  expect((await menu('3')).identity.status).toBe('cancelled');
+  expect((await menu('4')).identity.status).toBe('cancelled');
   expect((await page.request.get(session.verificationUrl)).status()).toBe(410);
-  expect((await menu('2')).verificationUrl).not.toBe(session.verificationUrl);
+  expect((await menu('3')).verificationUrl).not.toBe(session.verificationUrl);
   expect(calls).toBe(0);
 });

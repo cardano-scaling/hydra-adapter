@@ -10,7 +10,7 @@ Set `--network` to match your Head. Verification itself does not query Hydra.
 
 ## Through your agent
 
-Choose **2**, then open the returned link in your own browser. Either:
+Choose **3**, then open the returned link in your own browser. Either:
 
 - Select **Browser wallet**, connect it, choose its payment address, review the
   challenge, approve it and select **Verify with wallet**. The wallet must support CIP-30
@@ -23,13 +23,13 @@ Choose **2**, then open the returned link in your own browser. Either:
   sent to the adapter. Do not paste the key into the agent conversation.
 
 The page becomes inactive when verified, cancelled or expired. Return to your
-agent and choose **3**. The response should report `identity.status: "verified"`
-with the same address. Choice 2 then disappears. Verification lasts for the
+agent and choose **4**. The response should report `identity.status: "verified"`
+with the same address. Choice 3 then disappears. Verification lasts for the
 remaining lifetime of this eight-hour session; service restarts clear it.
-Choose **4** to query that address’s funds in the connected Head. L1 is shown
+Choose **5** to query that address’s funds in the connected Head. L1 is shown
 as not configured. Other planned actions are visible with TODO labels.
 
-The browser link lasts five minutes. If it expires or you cancel, select 2 again
+The browser link lasts five minutes. If it expires or you cancel, select 3 again
 in the same agent session to obtain a new link. Only open a link your own agent
 requested for your current conversation. Both the browser link and the agent
 session token are private credentials; do not share them.
@@ -44,7 +44,7 @@ reply=$(curl --fail-with-body --silent --show-error \
   http://127.0.0.1:8080/message:send \
   -H 'Content-Type: application/a2a+json' \
   -H 'A2A-Version: 1.0' \
-  --data-binary '{"message":{"messageId":"connect-address-1","role":"ROLE_USER","parts":[{"data":{"operation":"menu","input":"2"}}]}}')
+  --data-binary '{"message":{"messageId":"connect-address-1","role":"ROLE_USER","parts":[{"data":{"operation":"menu","input":"3"}}]}}')
 
 printf '%s\n' "$reply" | jq -r '.message.parts[0].data.verificationUrl'
 ```
@@ -56,7 +56,7 @@ printf '%s\n' "$reply" | jq -c '{message:{
   messageId:"check-address-1",
   contextId:.message.contextId,
   role:"ROLE_USER",
-  parts:[{data:{operation:"menu",input:"3",
+  parts:[{data:{operation:"menu",input:"4",
     sessionToken:.message.parts[0].data.sessionToken}}]
 }}' | curl --fail-with-body --silent --show-error \
   http://127.0.0.1:8080/message:send \

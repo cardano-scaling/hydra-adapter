@@ -85,8 +85,16 @@ an error is not an empty balance, empty offer list, or successful action.
 - Keep the token private in working context; do not print it in user replies,
   put it in URLs, write it to shared notes, or reuse it for another user/host.
   It is a bearer credential; `contextId` alone is not authentication.
-- Display the returned `prompt` and each option's `number` and `description`.
+- Display the returned `prompt` and copy each option's server-provided `label`
+  verbatim, for example `[5] View my funds`. Do not add another number or rewrite
+  the label. On older deployments without `label`, use `[{number}] {description}`
+  with the exact returned values.
   Use the current options rather than constructing a buyer/seller menu yourself.
+  Render all choices inside a fenced `text` code block, never a Markdown ordered
+  list: renderers can renumber ordered lists and change the displayed actions.
+  Preserve the number in each label; never derive it from the option's list position
+  or close gaps after an option disappears. After verification, the numbers
+  begin 1, 2, 4, 5: Check address status remains 4 and View my funds remains 5.
   Menu numbers select actions, not trade IDs or asset identifiers.
 - Forward action-selection input unchanged as a JSON string with the existing
   session. Do not extract `1` from `1 please`, translate prose into an action,
@@ -99,9 +107,10 @@ an error is not an empty balance, empty offer list, or successful action.
   recovered. Start a fresh session when the user wants to reconnect, and verify
   again. Never silently switch identities. Sessions expire after eight hours.
 
-The menu includes 1 Browse trade offers, 2 Connect address, 3 Check address
-status, and 4 View my funds. Choice 2 disappears after verification; choice 4
-then becomes available. Show entries with `available: false` as unavailable,
+The menu includes 1 View Head status, 2 Browse trade offers, 3 Connect address,
+4 Check address status, and 5 View my funds. Choice 3 disappears after
+verification; choice 5 then becomes available. Always use the returned menu:
+older deployments may use different numbers. Show entries with `available: false` as unavailable,
 including their reason or `TODO: {todo}`. They are not executable actions.
 Browse returns offer IDs, currently an empty list on a fresh server. These are
 not Head holdings. Publishing/accepting offers, deposits and swap building are
@@ -110,7 +119,7 @@ calling hydra-node, `/v1/*`, raw submission routes, or browser proof endpoints.
 
 ## Address verification
 
-When choice 2 returns `verificationUrl`, check that its origin matches the
+When choice 3 returns `verificationUrl`, check that its origin matches the
 service and give the link only to this user. The user opens it themselves,
 selects Browser wallet or Cardano CLI key file, supplies their address, reviews
 the ownership challenge, and signs in their browser. This signs a message, not a transaction;
@@ -121,18 +130,26 @@ wallet backups. Do not operate the signing page, invoke wallet signing, or
 generate/submit ownership proofs on the user's behalf. A CLI file is selected
 locally by the user in the browser, not uploaded to the agent.
 
-Tell the user to return and choose 3 to check status. Only report an address as
-verified when the service returns `identity.status: "verified"`; show its
+After the link and brief verification instructions, display the menu returned
+in the same response. Do not add a separate instruction to return and enter a number;
+the menu already offers the status check. Wait for the user's selection.
+
+Only report an address as verified when the service returns
+`identity.status: "verified"`; show its
 address and network. A user's statement that signing succeeded is not server
 confirmation. One address is bound per session. Verification links expire after
-five minutes; cancelled/expired requests can be renewed with choice 2 using the
+five minutes; cancelled/expired requests can be renewed with choice 3 using the
 same session. Browser link tokens are distinct from the agent session token.
 
 ## Head state and optional prepared signing
 
-For an explicit Head query use the data part `{"operation":"head-state"}`.
-Report `state`, `headId` and any error without inferring balances or permission
-to trade. This operation needs no session token.
+Choice 1 queries Head status without requiring address verification. Read the
+returned `head`: when `status` is `available`, report `state` and `headId`;
+when `unavailable`, report the error without treating it as a Head state.
+Display the returned menu afterwards. Do not infer balances or permission to trade.
+
+For an explicit Head query outside the menu, the data part
+`{"operation":"head-state"}` remains available and needs no session token.
 
 Only when the card advertises `signing-status` and the user asks about the
 operator-prepared transaction, read
@@ -149,7 +166,7 @@ rather than guessing a different endpoint or treating planned features as live.
 
 ## View funds
 
-For choice 4, use the existing verified session. Display the returned address
+For choice 5, use the existing verified session. Display the returned address
 and L1/L2 statuses separately. `l1.status: "notConfigured"` means L1 is unknown,
 not empty. Only `l2.status: "available"` supplies UTxOs; show transaction inputs,
 ADA amounts and tokens. Convert lovelace to ADA exactly (1,000,000 lovelace per

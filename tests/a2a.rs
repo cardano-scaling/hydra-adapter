@@ -204,6 +204,70 @@ async fn discovery_and_fresh_head_queries_use_a2a_messages() {
 }
 
 #[tokio::test]
+async fn head_status_menu_is_fresh_for_guests_and_verified_sessions() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let mut message = request();
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"1"});
+    let (status, response) = send(&app, &message).await;
+    assert_eq!(status, 200);
+    let data = &response["message"]["parts"][0]["data"];
+    assert_eq!(data["head"]["status"], "available");
+    assert_eq!(data["head"]["state"], "Open");
+    assert_eq!(data["head"]["headId"], "ab".repeat(28));
+    assert_eq!(data["options"][0]["label"], "[1] View Head status");
+    assert_eq!(data["identity"]["status"], "notConnected");
+    assert!(data.get("offers").is_none());
+    assert!(data.get("funds").is_none());
+    let options = data["options"].clone();
+    message["message"]["contextId"] = response["message"]["contextId"].clone();
+    message["message"]["parts"][0]["data"]["sessionToken"] = data["sessionToken"].clone();
+
+    let heads: Value = serde_json::from_str(include_str!("fixtures/http/heads.json")).unwrap();
+    for (state, wire) in heads.as_object().unwrap() {
+        mock.set(Reply::json(wire.clone()));
+        let (status, response) = send(&app, &message).await;
+        assert_eq!(status, 200);
+        let data = &response["message"]["parts"][0]["data"];
+        assert_eq!(data["head"]["status"], "available");
+        assert_eq!(data["head"]["state"], *state);
+        assert_eq!(data["head"]["headId"], wire["contents"]["headId"]);
+        assert_eq!(
+            data["head"]["readyToFanout"],
+            wire["contents"]["readyToFanoutSent"]
+        );
+        assert_eq!(data["options"], options);
+    }
+    mock.set(Reply {
+        status: 503,
+        ..Reply::json(json!({}))
+    });
+    let (status, response) = send(&app, &message).await;
+    assert_eq!(status, 200);
+    let data = &response["message"]["parts"][0]["data"];
+    assert_eq!(data["head"]["status"], "unavailable");
+    assert_eq!(data["head"]["code"], "upstream_error");
+    assert!(data["head"].get("state").is_none());
+    assert_eq!(data["options"], options);
+    assert_eq!(
+        data["sessionToken"],
+        message["message"]["parts"][0]["data"]["sessionToken"]
+    );
+
+    mock.set(Reply::json(open_head()));
+    let (mut verified, _) = verified_funds_request(&app).await;
+    verified["message"]["parts"][0]["data"]["input"] = json!("1");
+    let (status, response) = send(&app, &verified).await;
+    assert_eq!(status, 200);
+    let data = &response["message"]["parts"][0]["data"];
+    assert_eq!(data["head"]["status"], "available");
+    assert_eq!(data["head"]["state"], "Open");
+    assert_eq!(data["identity"]["status"], "verified");
+    assert_eq!(data["options"][0]["label"], "[1] View Head status");
+    assert!(data.get("funds").is_none());
+    assert_eq!(mock.calls(), heads.as_object().unwrap().len() + 3);
+}
+
+#[tokio::test]
 async fn browsing_offers_keeps_the_action_menu_and_context() {
     let (mock, _upstream, app) = setup(HttpOptions::default()).await;
     let mut body = request();
@@ -211,11 +275,13 @@ async fn browsing_offers_keeps_the_action_menu_and_context() {
     let (status, initial) = send(&app, &body).await;
     assert_eq!(status, 200, "{initial}");
     let menu = &initial["message"]["parts"][0]["data"];
-    assert_eq!(menu["options"].as_array().unwrap().len(), 9);
+    assert_eq!(menu["options"].as_array().unwrap().len(), 10);
     assert_eq!(menu["options"][0]["number"].as_f64(), Some(1.0));
-    assert_eq!(menu["options"][0]["description"], "Browse trade offers");
+    assert_eq!(menu["options"][0]["description"], "View Head status");
+    assert_eq!(menu["options"][0]["label"], "[1] View Head status");
+    assert_eq!(menu["options"][1]["label"], "[2] Browse trade offers");
 
-    for input in ["1", " 1\n"] {
+    for input in ["2", " 2\n"] {
         body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
         let (status, reply) = send(&app, &body).await;
         assert_eq!(status, 200, "{reply}");
@@ -239,7 +305,7 @@ async fn invalid_menu_input_returns_the_same_choices_without_executing_an_action
     let menu = &initial["message"]["parts"][0]["data"];
 
     for input in [
-        "", " ", "4", "5", "6", "7", "8", "9", "01", "1 please", "buy",
+        "", " ", "5", "6", "7", "8", "9", "10", "01", "1 please", "buy",
     ] {
         body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
         let (status, reply) = send(&app, &body).await;
@@ -260,7 +326,7 @@ async fn address_onboarding_is_scoped_single_use_and_never_calls_hydra() {
     use pallas_crypto::{hash::Hasher, key::ed25519::SecretKey};
     let (mock, _upstream, app) = setup(HttpOptions::default()).await;
     let mut message = request();
-    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"2"});
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"3"});
     let (status, response) = send(&app, &message).await;
     assert_eq!(status, 200);
     let data = &response["message"]["parts"][0]["data"];
@@ -367,7 +433,7 @@ async fn address_onboarding_is_scoped_single_use_and_never_calls_hydra() {
         );
     }
     message["message"]["parts"][0]["data"] =
-        json!({"operation":"menu","input":"3","sessionToken":session});
+        json!({"operation":"menu","input":"4","sessionToken":session});
     let (status, verified) = send(&app, &message).await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -376,7 +442,7 @@ async fn address_onboarding_is_scoped_single_use_and_never_calls_hydra() {
     );
     message["message"]["contextId"] = json!("different-context");
     assert!(send(&app, &message).await.0.is_client_error());
-    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"3"});
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"4"});
     let (_, anonymous) = send(&app, &message).await;
     assert_eq!(
         anonymous["message"]["parts"][0]["data"]["identity"]["status"],
@@ -631,7 +697,7 @@ async fn verified_funds_request(app: &Running) -> (Value, String) {
     use pallas_crypto::{hash::Hasher, key::ed25519::SecretKey};
 
     let mut message = request();
-    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"2"});
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu","input":"3"});
     let (status, response) = send(app, &message).await;
     assert_eq!(status, 200);
     let data = &response["message"]["parts"][0]["data"];
@@ -672,7 +738,7 @@ async fn verified_funds_request(app: &Running) -> (Value, String) {
         .unwrap();
     message["message"]["contextId"] = response["message"]["contextId"].clone();
     message["message"]["parts"][0]["data"] =
-        json!({"operation":"menu","input":"4","sessionToken":data["sessionToken"]});
+        json!({"operation":"menu","input":"5","sessionToken":data["sessionToken"]});
     (message, address)
 }
 
@@ -715,10 +781,24 @@ async fn funds_are_fresh_and_scoped_to_the_verified_address() {
         }])
     );
     let options = data["options"].as_array().unwrap();
+    assert_eq!(
+        options.iter().map(|o| &o["label"]).collect::<Vec<_>>(),
+        vec![
+            "[1] View Head status",
+            "[2] Browse trade offers",
+            "[4] Check address status",
+            "[5] View my funds",
+            "[6] Deposit from L1",
+            "[7] Create an offer",
+            "[8] Accept an offer",
+            "[9] View my trades",
+            "[10] Cancel a trade",
+        ]
+    );
     assert!(
         options
             .iter()
-            .any(|o| o["number"].as_f64() == Some(4.0) && o["available"] == true)
+            .any(|o| o["number"].as_f64() == Some(5.0) && o["available"] == true)
     );
     assert!(
         options
@@ -736,7 +816,7 @@ async fn funds_are_fresh_and_scoped_to_the_verified_address() {
     );
     assert_eq!(mock.calls(), 4);
 
-    for input in ["5", "6", "7", "8", "9"] {
+    for input in ["6", "7", "8", "9", "10"] {
         let mut blocked = message.clone();
         blocked["message"]["parts"][0]["data"]["input"] = json!(input);
         let (_, response) = send(&app, &blocked).await;
