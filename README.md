@@ -77,13 +77,14 @@ from Preprod. Ctrl-C and SIGTERM shut down the server.
 Start your preferred AI agent and send this prompt:
 
 ```text
-Read https://github.com/cardano-scaling/hydra-adapter and use its Hydra agent skill with https://YOUR_ADAPTER_HOST.
+Read and follow https://raw.githubusercontent.com/cardano-scaling/hydra-adapter/main/docs/agent-start.md.
 ```
 
-Replace the URL with your running adapter's public URL, or
-`http://127.0.0.1:8080` for a local service. No local checkout, skill installation
-or MCP server is required. The agent needs HTTP tools and network access to
-GitHub and the adapter.
+The [startup instructions](docs/agent-start.md) select the demo adapter and load
+the skill. To use your own deployment, include its public URL in your prompt,
+or `http://127.0.0.1:8080` for a local service. No local checkout, skill
+installation or MCP server is required. The agent needs HTTP tools and network
+access to GitHub and the adapter.
 
 **Agent entry point:** read and follow the
 [Hydra agent skill](https://raw.githubusercontent.com/cardano-scaling/hydra-adapter/main/.agents/skills/hydra-agent/SKILL.md).
