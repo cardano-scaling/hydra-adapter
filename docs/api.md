@@ -6,6 +6,13 @@ always-available application operations: `head-state` and `menu`. When started w
 transaction. Hydra access happens through internal Rust
 methods. There is no public raw-node proxy or generic transaction submission.
 
+The client can be an AI agent or ordinary application code. No LLM, chat UI or
+installed agent skill is required to send these HTTP/JSON requests. A frontend
+can display menu options as buttons while preserving the same session and
+workflow contract. Requests from a separate browser origin need a backend or
+same-origin proxy; the service does not configure CORS for arbitrary frontends.
+The verification/signing pages remain user-operated parts of the workflow.
+
 ## Public surface
 
 | Method | Path | Purpose |

@@ -54,8 +54,9 @@ Nix builds the page before compiling Rust and includes the assets in the
 binary. Running the packaged tool does not require Node or a CDN. HTTP is allowed
 for localhost/loopback only. For another computer, use an HTTPS reverse proxy
 and set `--a2a-url` to its root URL. The default listener remains loopback.
-The service has no participant authentication yet: restrict service access to
-trusted users, including the A2A endpoint that distributes the signing links.
+This operator-prepared signing workflow does not use the address-verification
+sessions for authorization yet. Restrict its access to trusted users, including
+the A2A endpoint that distributes the signing links.
 
 ## Get the signing link
 
@@ -149,5 +150,6 @@ from the repository root) before running browser tests. The tests start their ow
 `web/dist`, `node_modules`, caches and browser test reports are ignored.
 Nix and CI build the page from source and the lockfile before compiling Rust.
 For direct Cargo development, run `npm --prefix web ci --ignore-scripts` and
-`npm --prefix web run build` first; rebuild after changing frontend sources. The trade/store exercises remain test-only until their
-production workflow is connected.
+`npm --prefix web run build` first; rebuild after changing frontend sources.
+Internal trade/store methods remain in normal builds while their agent workflow
+is being connected.

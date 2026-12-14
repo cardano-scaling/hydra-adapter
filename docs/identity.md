@@ -30,13 +30,16 @@ The Rust server itself does not terminate TLS.
 
 ## Through your agent
 
-Give your local agent this instruction:
+Start your preferred AI agent and send:
 
-> Read the local docs/api.md. Open the menu on http://127.0.0.1:8080 using A2A.
-> Keep the returned sessionToken private and reuse it with contextId for later
-> menu requests. Show the numbered choices and forward my input unchanged.
-> When I choose 2, give me the verificationUrl to open myself. After I finish,
-> let me choose 3 to check the address status. Never request or read my key file.
+```text
+Read https://github.com/cardano-scaling/hydra-adapter and use its Hydra agent skill with https://YOUR_ADAPTER_HOST.
+```
+
+Replace the URL with your adapter's HTTPS URL, or `http://127.0.0.1:8080` for a
+local service. The agent reads the skill and its references from GitHub. It does
+not need a checkout or an installed skill. GitHub must contain the published
+version of these instructions.
 
 Choose **2**, then open the returned link in your own browser. Either:
 

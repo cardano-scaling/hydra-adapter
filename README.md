@@ -6,6 +6,24 @@ A Rust service connecting AI agents to Cardano Hydra. This repository owns the
 agent communication interface as well as access to Hydra data, transaction
 submission, and reporting transaction outcomes to agents.
 
+Third-party operators can run their own instance against their own existing
+Hydra Head and use it as a foundation for agent-driven payments or asset swaps.
+Configure `--node-url` for that Head's node and `--a2a-url` for the operator's
+public adapter URL. The same agent skill works with each deployment; it has no
+fixed operator, Head or service address. Each instance has its own in-memory
+sessions and trade store.
+
+Clients do not need an AI model or chat interface. A website, mobile app or
+another backend can implement the documented A2A HTTP/JSON contract. For
+example, a frontend can render the returned menu as buttons and send the chosen
+action with its session credentials. The skill guides AI clients; it is not a
+dependency of the service. A separately hosted frontend currently needs its
+backend or a same-origin proxy; browser CORS access is not configured.
+
+A complete payment-request workflow is not implemented yet. Payment rules and
+authorization belong in the service, independently of the client UI. The
+supported capabilities and remaining work are listed below.
+
 The public service uses A2A 1.0 over HTTP. Agents can discover the service and
 request the live state of its connected Hydra Head. The `head-state` and `menu`
 operations are always enabled. The menu supports browsing offer IDs from the
@@ -29,8 +47,10 @@ See the [end-to-end proposal](https://gist.github.com/v0d1ch/c43a1151fd88559badb
 
 ## Agent communication and workflow
 
-The interface uses A2A over HTTP; A2A streaming updates and a repository Hydra
-agent skill are planned. User agents can already read Head state and open the trade menu
+The interface uses A2A over HTTP; A2A streaming updates are planned. The
+[Hydra agent skill](.agents/skills/hydra-agent/SKILL.md) guides agents through
+discovery, numbered actions, address verification and optional prepared signing.
+User agents can already read Head state and open the trade menu
 through their existing HTTP tools using the instructions below. No separate
 client program is required. The service will enforce trade rules and state
 transitions, with the Hydra connection kept internal.
@@ -76,7 +96,8 @@ signing and submission outcomes through the same agent interface.
 - [ ] Let sellers publish offers and buyers agree on trades.
 - [ ] Build swap transactions and coordinate wallet signing.
 - [ ] Report trade outcomes to both agents.
-- [ ] Provide a Hydra agent skill and test the complete two-agent workflow.
+- [x] Provide a Hydra agent skill.
+- [ ] Test the complete two-agent trading workflow.
 
 ## Run the server
 
@@ -133,20 +154,31 @@ from Preprod. Ctrl-C and SIGTERM shut down the server.
 
 ## Try it with your local AI
 
-With the adapter running, give Codex or another agent with HTTP tools this prompt:
+Start your preferred AI agent and send this prompt:
 
-> Read https://github.com/cardano-scaling/hydra-adapter and its API documentation
-> at https://github.com/cardano-scaling/hydra-adapter/blob/main/docs/api.md.
-> Discover the Agent Card at
-> http://127.0.0.1:8080/.well-known/agent-card.json, then use the advertised A2A
-> HTTP interface to request head-state. Report the actual Head state and ID,
-> or the error returned. Use the adapter's documented workflow only.
+```text
+Read https://github.com/cardano-scaling/hydra-adapter and use its Hydra agent skill with https://YOUR_ADAPTER_HOST.
+```
+
+Replace the URL with your running adapter's public URL, or
+`http://127.0.0.1:8080` for a local service. No local checkout, skill installation
+or MCP server is required. The agent needs HTTP tools and network access to
+GitHub and the adapter.
+
+**Agent entry point:** read and follow the
+[Hydra agent skill](https://raw.githubusercontent.com/cardano-scaling/hydra-adapter/main/.agents/skills/hydra-agent/SKILL.md).
+It contains the request format and workflow, with direct links to additional
+instructions when needed. Open the service's menu and show its actual choices.
+
+The skill tells the agent to preserve its private session token, forward menu
+choices unchanged, and give browser verification/signing links to you. It never
+requests private keys. Other agents can follow the same instructions directly.
 
 The agent must run on a machine that can reach that URL. A remote/cloud agent's
 `127.0.0.1` is not your local machine. A fresh session can use this README without
 installing a separate client or connecting directly to hydra-node.
 
-To try the same request manually:
+To request Head state manually:
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8080/.well-known/agent-card.json
