@@ -55,6 +55,7 @@ function invalidate() {
 async function run(action) {
   if (!active || busy) return;
   busy = true;
+  $('choice-controls').disabled = true;
   $('address-controls').disabled = true;
   $('methods').disabled = true;
   try {
@@ -68,6 +69,7 @@ async function run(action) {
       );
   } finally {
     busy = false;
+    $('choice-controls').disabled = !active;
     $('address-controls').disabled = !active;
     $('methods').disabled = !active || !$('approve').checked;
   }
@@ -82,10 +84,35 @@ function bech32(value) {
   }
 }
 
+for (const input of document.querySelectorAll(
+  'input[name="verification-method"]',
+)) {
+  input.onchange = () => {
+    if (!active || busy) return;
+    invalidate();
+    connection = undefined;
+    $('address').value = '';
+    $('addresses').replaceChildren();
+    const wallet = input.value === 'wallet';
+    $('address-step').hidden = false;
+    $('wallet-controls').hidden = !wallet;
+    $('key-guidance').hidden = wallet;
+    $('key-signing').hidden = wallet;
+    $('wallet-sign').hidden = !wallet;
+    $('prepare').disabled = wallet;
+    message(
+      wallet
+        ? 'Connect your browser wallet, then choose an address.'
+        : 'Enter your payment address. You will select your key file after reviewing the challenge.',
+    );
+  };
+}
+
 $('connect').onclick = () =>
   run(async () => {
     invalidate();
     connection = undefined;
+    $('prepare').disabled = true;
     const wallet = wallets.get($('wallet').value);
     if (!wallet) throw new Error('Select a browser wallet.');
     const enabled = await wallet.enable();
@@ -102,6 +129,7 @@ $('connect').onclick = () =>
     ].slice(0, 200);
     if (!active) return;
     connection = enabled;
+    $('prepare').disabled = false;
     $('addresses').replaceChildren();
     for (const hex of addresses) {
       const option = document.createElement('option');
@@ -114,6 +142,9 @@ $('connect').onclick = () =>
 
 $('wallet').onchange = () => {
   connection = undefined;
+  $('prepare').disabled = true;
+  $('address').value = '';
+  $('addresses').replaceChildren();
   invalidate();
 };
 $('addresses').onchange = () => {
@@ -238,10 +269,9 @@ try {
     $('wallet').append(option);
   }
   $('connect').disabled = wallets.size === 0;
+  $('wallet-help').hidden = wallets.size > 0;
   $('controls').hidden = false;
-  message(
-    'Connect a wallet or enter the address controlled by your CLI payment key.',
-  );
+  message('Choose Browser wallet or Cardano CLI key file to begin.');
   expiry = setTimeout(
     () => finish('Verification expired. Return to your agent to start again.'),
     Math.max(0, request.expiresAt * 1000 - Date.now()),

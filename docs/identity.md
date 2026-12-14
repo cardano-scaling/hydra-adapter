@@ -43,11 +43,12 @@ version of these instructions.
 
 Choose **2**, then open the returned link in your own browser. Either:
 
-- Connect a browser wallet, choose its payment address, review the challenge,
-  approve it and select **Verify with wallet**. The wallet must support CIP-30
+- Select **Browser wallet**, connect it, choose its payment address, review the
+  challenge, approve it and select **Verify with wallet**. The wallet must support CIP-30
   `signData` for that address.
-- Enter the payment address controlled by your CLI key, review and approve the
-  challenge, select the local `.skey` file and select **Verify with key file**.
+- Select **Cardano CLI key file**, enter the payment address controlled by your
+  key, review and approve the challenge, select the local `.skey` file and select
+  **Verify with key file**.
   Ordinary and extended Cardano CLI payment signing-key envelopes are supported.
   The file is read locally by the browser; only a public key and signature are
   sent to the adapter. Do not paste the key into the agent conversation.

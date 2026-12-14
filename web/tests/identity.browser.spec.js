@@ -156,20 +156,21 @@ for (const extended of [false, true]) {
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(session.verificationUrl);
     await expect(page.locator('#controls')).toBeVisible();
+    await page.locator('#method-key').check();
+    await expect(page.locator('#connect')).toBeHidden();
     await page.locator('#address').fill(f.address.to_bech32());
     await page.locator('#prepare').click();
     await expect(page.locator('#review')).toBeVisible();
+    await expect(page.locator('#wallet-sign')).toBeHidden();
     await expect(page.locator('#challenge')).toContainText(
       'hydra-adapter/address-ownership/v1',
     );
     await page.locator('#approve').check();
-    await page
-      .locator('#key-file')
-      .setInputFiles({
-        name: 'test.skey',
-        mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify(f.file)),
-      });
+    await page.locator('#key-file').setInputFiles({
+      name: 'test.skey',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(f.file)),
+    });
     await page.locator('#file-sign').click();
     await expect(page.locator('#status')).toContainText('Address verified');
     await expect(page.locator('#controls')).toBeHidden();
@@ -252,13 +253,49 @@ test('CIP-30 wallet connects a base address and signs only a message', async ({
   );
   await page.goto(session.verificationUrl);
   await expect(page.locator('#controls')).toBeVisible();
+  await page.locator('#method-wallet').check();
   await page.locator('#connect').click();
   await expect(page.locator('#address')).toHaveValue(f.address.to_bech32());
   await page.locator('#prepare').click();
+  await expect(page.locator('#key-file')).toBeHidden();
   await page.locator('#approve').check();
   await page.locator('#wallet-sign').click();
   await expect(page.locator('#status')).toContainText('Address verified');
   expect((await menu('3')).identity.address).toBe(f.address.to_bech32());
+  expect(calls).toBe(0);
+});
+
+test('method choices are explicit and switching clears the key and approval', async ({
+  page,
+}) => {
+  const f = fixture();
+  await page.goto(session.verificationUrl);
+  await expect(page.locator('#method-wallet')).toBeVisible();
+  await expect(page.locator('#method-key')).toBeVisible();
+  await expect(page.locator('#method-wallet')).not.toBeChecked();
+  await expect(page.locator('#method-key')).not.toBeChecked();
+  await expect(page.locator('#address-step')).toBeHidden();
+  await page.locator('#method-key').check();
+  await page.locator('#address').fill(f.address.to_bech32());
+  await page.locator('#prepare').click();
+  await page.locator('#approve').check();
+  await page.locator('#key-file').setInputFiles({
+    name: 'test.skey',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(f.file)),
+  });
+  await page.locator('#method-wallet').check();
+  await expect(page.locator('#review')).toBeHidden();
+  await expect(page.locator('#address')).toHaveValue('');
+  await expect(page.locator('#key-file')).toHaveValue('');
+  await expect(page.locator('#prepare')).toBeDisabled();
+  await expect(page.locator('#wallet-help')).toBeVisible();
+  await page.locator('#method-key').check();
+  await page.locator('#address').fill(f.address.to_bech32());
+  await page.locator('#prepare').click();
+  await expect(page.locator('#approve')).not.toBeChecked();
+  await expect(page.locator('#file-sign')).toBeDisabled();
+  expect((await menu('3')).identity.status).toBe('pending');
   expect(calls).toBe(0);
 });
 

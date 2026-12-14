@@ -62,6 +62,35 @@ label {
 .approval {
   line-height: 1.6;
 }
+.verification-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 1rem;
+}
+.verification-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid #648c84;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.verification-choice:has(input:checked) {
+  border-color: #9ce0c9;
+  background: #193137;
+}
+.verification-choice small {
+  display: block;
+  margin-top: 0.5rem;
+  color: #becfce;
+  line-height: 1.5;
+}
+.verification-choice input {
+  flex-shrink: 0;
+  margin-top: 0.3rem;
+}
 input[type='checkbox'] {
   width: 1.2rem;
   height: 1.2rem;

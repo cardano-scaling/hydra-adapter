@@ -23,6 +23,43 @@
       </p>
       <div id="controls" hidden>
         <section>
+          <h2>Choose how to verify</h2>
+          <fieldset id="choice-controls" aria-label="Verification method">
+            <div class="verification-options">
+              <label class="verification-choice">
+                <input
+                  id="method-wallet"
+                  type="radio"
+                  name="verification-method"
+                  value="wallet"
+                />
+                <span
+                  ><strong>Browser wallet</strong
+                  ><small
+                    >Connect a wallet extension and approve the message
+                    there.</small
+                  ></span
+                >
+              </label>
+              <label class="verification-choice">
+                <input
+                  id="method-key"
+                  type="radio"
+                  name="verification-method"
+                  value="key"
+                />
+                <span
+                  ><strong>Cardano CLI key file</strong
+                  ><small
+                    >Use your local .skey file. No browser wallet is
+                    needed.</small
+                  ></span
+                >
+              </label>
+            </div>
+          </fieldset>
+        </section>
+        <section>
           <h2>Your session</h2>
           <dl>
             <dt>Network</dt>
@@ -37,16 +74,22 @@
             conversation.
           </p>
         </section>
-        <section>
+        <section id="address-step" hidden>
           <h2>Choose an address</h2>
           <fieldset id="address-controls">
-            <label for="wallet">Browser wallet</label
-            ><select id="wallet"></select>
-            <button id="connect" type="button">Connect wallet</button>
-            <label for="addresses">Wallet addresses</label
-            ><select id="addresses">
-              <option value="">Choose an address or enter one below</option>
-            </select>
+            <div id="wallet-controls" hidden>
+              <label for="wallet">Browser wallet</label
+              ><select id="wallet"></select>
+              <button id="connect" type="button">Connect wallet</button>
+              <p id="wallet-help" hidden>
+                No browser wallet was detected. You can select Cardano CLI key
+                file above instead.
+              </p>
+              <label for="addresses">Wallet addresses</label
+              ><select id="addresses">
+                <option value="">Choose an address or enter one below</option>
+              </select>
+            </div>
             <label for="address">Payment address</label
             ><input
               id="address"
@@ -56,9 +99,10 @@
               maxlength="256"
               placeholder="addr_test1… or addr1…"
             />
-            <p>
-              For a CLI key file, enter its address here. The file is read
-              locally after you approve the challenge; it is never uploaded.
+            <p id="key-guidance" hidden>
+              Enter the address controlled by your payment signing key. After
+              reviewing the challenge, select your .skey file to verify it. The
+              file stays in your browser and is never uploaded.
             </p>
             <button id="prepare" type="button">
               Review ownership challenge
@@ -73,16 +117,18 @@
             address to the agent session shown above.</label
           >
           <fieldset id="methods" disabled>
-            <button id="wallet-sign" type="button">Verify with wallet</button>
-            <label for="key-file"
-              >Or select your Cardano CLI payment signing-key file</label
-            >
-            <input
-              id="key-file"
-              type="file"
-              accept=".skey,.json,application/json"
-            />
-            <button id="file-sign" type="button">Verify with key file</button>
+            <button id="wallet-sign" type="button" hidden>
+              Verify with wallet
+            </button>
+            <div id="key-signing" hidden>
+              <label for="key-file">Cardano CLI payment signing-key file</label>
+              <input
+                id="key-file"
+                type="file"
+                accept=".skey,.json,application/json"
+              />
+              <button id="file-sign" type="button">Verify with key file</button>
+            </div>
           </fieldset>
         </section>
         <button id="cancel" type="button" class="secondary">

@@ -108,8 +108,8 @@ calling hydra-node, `/v1/*`, raw submission routes, or browser proof endpoints.
 
 When choice 2 returns `verificationUrl`, check that its origin matches the
 service and give the link only to this user. The user opens it themselves,
-chooses a wallet address or enters a CLI-key address, reviews the ownership
-challenge, and signs in their browser. This signs a message, not a transaction;
+selects Browser wallet or Cardano CLI key file, supplies their address, reviews
+the ownership challenge, and signs in their browser. This signs a message, not a transaction;
 it neither moves funds nor authorizes later spending.
 
 Never request or read secret keys, key-file paths/content, recovery phrases or
