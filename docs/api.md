@@ -107,7 +107,9 @@ The response's `message.parts[0].data` contains:
 
 Display each server-provided `label` verbatim, including its action number.
 Numbers stay fixed when an option disappears; never renumber by list position.
-In chat, put the choices in a fenced text block to avoid Markdown renumbering.
+In chat, use bullets with bold labels, for example `- **[5] View my funds**`.
+Keep reasons and TODO text outside the bold label. Avoid code blocks and
+Markdown ordered lists so labels stay bold and action numbers stay unchanged.
 The separate `number` and `description` fields remain available to clients.
 Mark `available: false` entries as disabled,
 showing their `reason` or `TODO: {todo}`. Do not offer to execute them. Forward

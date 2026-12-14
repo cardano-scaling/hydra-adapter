@@ -90,8 +90,10 @@ an error is not an empty balance, empty offer list, or successful action.
   the label. On older deployments without `label`, use `[{number}] {description}`
   with the exact returned values.
   Use the current options rather than constructing a buyer/seller menu yourself.
-  Render all choices inside a fenced `text` code block, never a Markdown ordered
-  list: renderers can renumber ordered lists and change the displayed actions.
+  Render each choice as a bullet with its complete label in bold, for example
+  `- **[5] View my funds**`. Put unavailable reasons or TODO text after the bold
+  label. Do not use a code block, which removes bold formatting, or a Markdown
+  ordered list, which can renumber the displayed actions.
   Preserve the number in each label; never derive it from the option's list position
   or close gaps after an option disappears. After verification, the numbers
   begin 1, 2, 4, 5: Check address status remains 4 and View my funds remains 5.
