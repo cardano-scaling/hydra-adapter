@@ -77,7 +77,7 @@ from Preprod. Ctrl-C and SIGTERM shut down the server.
 Start your preferred AI agent and send this prompt:
 
 ```text
-Read and follow https://raw.githubusercontent.com/cardano-scaling/hydra-adapter/main/docs/agent-start.md.
+Read and follow https://github.com/cardano-scaling/hydra-adapter/blob/main/docs/agent-start.md.
 ```
 
 The [startup instructions](docs/agent-start.md) select the demo adapter and load
