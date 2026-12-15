@@ -1,4 +1,7 @@
 use super::*;
+use super::{model::SigningError as WebError, transaction::Transaction};
+use serde_json::Value;
+use std::time::{Duration, Instant};
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../tests/fixtures/signing.json")).unwrap()
@@ -34,7 +37,7 @@ fn token(session: &SigningSession, index: usize) -> String {
         .unwrap()
         .to_owned();
     session
-        .0
+        .state
         .lock()
         .unwrap()
         .signers
@@ -185,7 +188,7 @@ fn expired_cancelled_and_unknown_links_never_accept_signatures() {
     let s = session("cborHex", &[0]);
     let token = token(&s, 0);
     assert!(matches!(s.view("unknown"), Err(WebError::Missing)));
-    s.0.lock().unwrap().deadline = Instant::now();
+    s.state.lock().unwrap().deadline = Instant::now();
     assert!(matches!(s.view(&token), Err(WebError::Gone)));
     assert!(
         s.accept(&token, fixture()["signedA"].as_str().unwrap())
@@ -230,4 +233,243 @@ fn configuration_rejects_duplicate_keys_already_signed_keys_and_remote_http() {
     let mut signed = request();
     signed.cbor_hex = f["signedA"].as_str().unwrap().into();
     assert!(SigningSession::new(signed, "https://example.com", Duration::from_secs(60)).is_err());
+}
+
+struct DelayedSubmission {
+    client: crate::HydraClient,
+    started: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for DelayedSubmission {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn delayed_submission() -> DelayedSubmission {
+    use axum::{Json, Router, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::{net::TcpListener, sync::Notify};
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/cardano-transaction",
+        post({
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            let requests = Arc::clone(&requests);
+            move || {
+                let started = Arc::clone(&started);
+                let release = Arc::clone(&release);
+                let requests = Arc::clone(&requests);
+                async move {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    started.notify_one();
+                    release.notified().await;
+                    Json(serde_json::json!({"tag": "TransactionSubmitted"}))
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = crate::HydraClient::new(crate::HydraConfig {
+        node_url: format!("http://{}", listener.local_addr().unwrap()),
+    })
+    .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    DelayedSubmission {
+        client,
+        started,
+        release,
+        requests,
+        server,
+    }
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_the_tracked_submission_and_does_not_submit_twice() {
+    use std::sync::atomic::Ordering;
+
+    let upstream = delayed_submission().await;
+    let session = session("cborHex", &[0]);
+    let token = token(&session, 0);
+    let signed = fixture()["signedA"].as_str().unwrap().to_owned();
+    session
+        .accept_and_submit(&token, &signed, upstream.client.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), upstream.started.notified())
+        .await
+        .unwrap();
+    assert_eq!(session.status()["phase"], "submitting");
+    assert!(matches!(
+        session
+            .accept_and_submit(&token, &signed, upstream.client.clone())
+            .await,
+        Err(WebError::Gone)
+    ));
+
+    let draining = session.shutdown(Duration::from_secs(2));
+    tokio::pin!(draining);
+    tokio::select! {
+        _ = &mut draining => panic!("shutdown finished before the pending submission"),
+        _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+    }
+    upstream.release.notify_one();
+    assert_eq!(draining.await, ShutdownOutcome::Drained);
+    assert_eq!(session.status()["phase"], "finished");
+    assert_eq!(session.status()["outcome"]["status"], "submittedToL1");
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        session.shutdown(Duration::ZERO).await,
+        ShutdownOutcome::Drained
+    );
+}
+
+#[tokio::test]
+async fn shutdown_deadline_records_uncertain_delivery_and_closes_registration() {
+    use std::sync::atomic::Ordering;
+
+    let upstream = delayed_submission().await;
+    let session = session("cborHex", &[0]);
+    let token = token(&session, 0);
+    let signed = fixture()["signedA"].as_str().unwrap().to_owned();
+    session
+        .accept_and_submit(&token, &signed, upstream.client.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), upstream.started.notified())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        session.shutdown(Duration::from_millis(10)).await,
+        ShutdownOutcome::Interrupted
+    );
+    assert_eq!(session.status()["phase"], "finished");
+    assert_eq!(session.status()["outcome"]["status"], "unknown");
+    assert_eq!(
+        session.status()["outcome"]["reason"],
+        "submissionInterrupted"
+    );
+    assert_eq!(
+        session.status()["outcome"]["txId"],
+        Transaction::decode(fixture()["cborHex"].as_str().unwrap())
+            .unwrap()
+            .id()
+    );
+    assert!(session.status()["outcome"].get("headId").is_none());
+    assert!(matches!(
+        session
+            .accept_and_submit(&token, &signed, upstream.client.clone())
+            .await,
+        Err(WebError::Gone)
+    ));
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        session.shutdown(Duration::ZERO).await,
+        ShutdownOutcome::Interrupted
+    );
+}
+
+#[tokio::test]
+async fn cancelled_shutdown_wait_does_not_detach_the_submission_job() {
+    let upstream = delayed_submission().await;
+    let session = session("cborHex", &[0]);
+    let token = token(&session, 0);
+    session
+        .accept_and_submit(
+            &token,
+            fixture()["signedA"].as_str().unwrap(),
+            upstream.client.clone(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), upstream.started.notified())
+        .await
+        .unwrap();
+
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(10),
+            session.shutdown(Duration::from_secs(2)),
+        )
+        .await
+        .is_err()
+    );
+    upstream.release.notify_one();
+    assert_eq!(
+        session.shutdown(Duration::from_secs(2)).await,
+        ShutdownOutcome::Drained
+    );
+    assert_eq!(session.status()["outcome"]["status"], "submittedToL1");
+}
+
+#[test]
+fn expiry_is_a_deterministic_transition_and_does_not_cancel_submission() {
+    use super::model::Phase;
+
+    let session = session("cborHex", &[0]);
+    let mut state = session.state.lock().unwrap();
+    let deadline = state.deadline;
+    state.expire(deadline - Duration::from_nanos(1));
+    assert_eq!(state.phase, Phase::AwaitingSignatures);
+    state.expire(deadline);
+    assert_eq!(state.phase, Phase::Expired);
+    state.phase = Phase::Submitting;
+    state.expire(deadline + Duration::from_secs(1));
+    assert_eq!(state.phase, Phase::Submitting);
+}
+
+#[test]
+fn rejected_signature_preserves_previously_merged_witnesses() {
+    let session = session("cborHex", &[0, 1]);
+    let first = token(&session, 0);
+    let second = token(&session, 1);
+    session
+        .accept(&first, fixture()["signedA"].as_str().unwrap())
+        .unwrap();
+    let before = session.state.lock().unwrap().transaction.to_hex().unwrap();
+
+    assert!(
+        session
+            .accept(&second, fixture()["signedOther"].as_str().unwrap())
+            .is_err()
+    );
+    assert_eq!(
+        session.state.lock().unwrap().transaction.to_hex().unwrap(),
+        before
+    );
+    assert_eq!(session.status()["phase"], "awaitingSignatures");
+    assert!(session.view(&second).is_ok());
+}
+
+#[tokio::test]
+async fn shutdown_before_signing_closes_submission_registration() {
+    let session = session("cborHex", &[0]);
+    let token = token(&session, 0);
+    let client = crate::HydraClient::new(crate::HydraConfig {
+        node_url: "http://127.0.0.1:1".into(),
+    })
+    .unwrap();
+
+    assert_eq!(
+        session.shutdown(Duration::ZERO).await,
+        ShutdownOutcome::Drained
+    );
+    assert!(matches!(
+        session
+            .accept_and_submit(&token, fixture()["signedA"].as_str().unwrap(), client)
+            .await,
+        Err(WebError::Gone)
+    ));
+    assert_eq!(session.status()["phase"], "awaitingSignatures");
 }

@@ -6,6 +6,7 @@ for (const name of [
   'index.html',
   'style.css',
   'app.js',
+  'api.js',
   'signer.js',
   'worker.js',
   'identity.html',

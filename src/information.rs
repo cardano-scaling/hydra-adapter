@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
-
-use crate::{HeadId, QueryError, Utxo, Value};
+use crate::{
+    HeadId, QueryError, Utxo, Value,
+    assets::{AssetBalances, AssetError, AssetId},
+};
 use pallas_addresses::Address;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -81,7 +82,7 @@ impl HeadInformation {
 #[derive(Debug, Default)]
 pub struct UtxoFilter {
     address: Option<Vec<u8>>,
-    asset: Option<(String, String)>,
+    asset: Option<AssetId>,
 }
 impl UtxoFilter {
     pub fn new(address: Option<&str>, asset: Option<&str>) -> Result<Self, QueryError> {
@@ -112,10 +113,31 @@ impl UtxoFilter {
                         "policy must be 28 bytes and asset name at most 32 bytes".into(),
                     ));
                 }
-                Ok((hex::encode(policy), hex::encode(name)))
+                AssetId::new(&policy, &name)
+                    .map_err(|_| QueryError::InvalidQuery("invalid asset identity".into()))
             })
             .transpose()?;
         Ok(Self { address, asset })
+    }
+
+    fn matches_address(&self, address: &[u8]) -> bool {
+        self.address
+            .as_ref()
+            .is_none_or(|expected| expected == address)
+    }
+
+    fn matches_value(&self, value: &Value) -> bool {
+        self.asset.as_ref().is_none_or(|expected| {
+            let Value::Multiasset(_, policies) = value else {
+                return false;
+            };
+            policies.iter().any(|(policy, names)| {
+                policy.as_ref() == expected.policy()
+                    && names
+                        .iter()
+                        .any(|(name, _)| name.as_slice() == expected.name())
+            })
+        })
     }
 }
 #[derive(Debug, Serialize)]
@@ -145,16 +167,10 @@ pub struct UtxoInformation {
 }
 impl UtxoInformation {
     pub(crate) fn decode(json: Json, filter: &UtxoFilter) -> Result<Self, QueryError> {
-        // Validate the entire response before filtering; malformed data is never hidden.
-        let typed: Utxo = serde_json::from_value(json.clone()).map_err(invalid)?;
+        let typed = validated_snapshot(&json)?;
         let wire = json
             .as_object()
             .ok_or_else(|| QueryError::InvalidResponse("expected a UTxO map".into()))?;
-        if typed.len() != wire.len() {
-            return Err(QueryError::InvalidResponse(
-                "duplicate transaction input aliases".into(),
-            ));
-        }
         let mut utxos = Vec::new();
         for (key, raw) in wire {
             let input = key
@@ -164,36 +180,15 @@ impl UtxoInformation {
             let output = &typed[&input].output;
             let address = Address::from_bytes(output.address.as_slice())
                 .map_err(|e| QueryError::InvalidResponse(e.to_string()))?;
-            if filter
-                .address
-                .as_ref()
-                .is_some_and(|expected| expected.as_slice() != output.address.as_slice())
+            if !filter.matches_address(output.address.as_slice())
+                || !filter.matches_value(&output.value)
             {
                 continue;
             }
-            let mut assets = Vec::new();
             let lovelace = match &output.value {
-                Value::Coin(coin) => *coin,
-                Value::Multiasset(coin, policies) => {
-                    for (policy, names) in policies {
-                        for (name, quantity) in names {
-                            assets.push(AssetAmount {
-                                policy_id: policy.to_string(),
-                                asset_name: hex::encode(name.as_slice()),
-                                quantity: u64::from(quantity).to_string(),
-                            });
-                        }
-                    }
-                    *coin
-                }
+                Value::Coin(coin) | Value::Multiasset(coin, _) => *coin,
             };
-            if filter.asset.as_ref().is_some_and(|(policy, name)| {
-                !assets
-                    .iter()
-                    .any(|a| &a.policy_id == policy && &a.asset_name == name)
-            }) {
-                continue;
-            }
+            let assets = render_asset_balances(value_balances(&output.value)?);
             utxos.push(OutputInformation {
                 tx_in: key.clone(),
                 address: address.to_string(),
@@ -209,32 +204,62 @@ impl UtxoInformation {
         }
         Ok(Self { utxos })
     }
+}
 
-    pub(crate) fn asset_balances(&self) -> Result<Vec<AssetAmount>, QueryError> {
-        let mut balances = BTreeMap::<(String, String), u128>::new();
-        for output in &self.utxos {
-            for asset in &output.assets {
-                let key = (asset.policy_id.clone(), asset.asset_name.clone());
-                let quantity: u128 = asset
-                    .quantity
-                    .parse()
-                    .map_err(|_| QueryError::InvalidResponse("invalid asset quantity".into()))?;
-                let q = balances.entry(key).or_default();
-                *q = q
-                    .checked_add(quantity)
-                    .ok_or_else(|| QueryError::InvalidResponse("asset quantity overflow".into()))?;
-            }
+fn value_balances(value: &Value) -> Result<AssetBalances, QueryError> {
+    let Value::Multiasset(_, policies) = value else {
+        return Ok(AssetBalances::default());
+    };
+    let entries = policies
+        .iter()
+        .flat_map(|(policy, names)| {
+            names
+                .iter()
+                .map(move |(name, quantity)| (policy, name, quantity))
+        })
+        .map(|(policy, name, quantity)| {
+            let asset = AssetId::new(policy.as_ref(), name.as_slice())?;
+            Ok((asset, u128::from(u64::from(quantity))))
+        })
+        .collect::<Result<Vec<_>, AssetError>>()
+        .map_err(invalid_asset)?;
+    AssetBalances::from_entries(entries).map_err(invalid_asset)
+}
+
+fn render_asset_balances(balances: AssetBalances) -> Vec<AssetAmount> {
+    balances
+        .into_entries()
+        .map(|(asset, quantity)| AssetAmount {
+            policy_id: hex::encode(asset.policy()),
+            asset_name: hex::encode(asset.name()),
+            quantity: quantity.to_string(),
+        })
+        .collect()
+}
+
+fn invalid_asset(error: AssetError) -> QueryError {
+    QueryError::InvalidResponse(
+        match error {
+            AssetError::InvalidPolicyLength => "invalid asset policy length",
+            AssetError::InvalidNameLength => "invalid asset name length",
+            AssetError::QuantityOverflow => "asset quantity overflow",
         }
-        let mut result = Vec::new();
-        for ((policy_id, asset_name), quantity) in balances {
-            result.push(AssetAmount {
-                policy_id,
-                asset_name,
-                quantity: quantity.to_string(),
-            });
-        }
-        Ok(result)
+        .into(),
+    )
+}
+
+fn validated_snapshot(json: &Json) -> Result<Utxo, QueryError> {
+    // Validate the entire response before filtering; malformed data is never hidden.
+    let typed: Utxo = serde_json::from_value(json.clone()).map_err(invalid)?;
+    let wire = json
+        .as_object()
+        .ok_or_else(|| QueryError::InvalidResponse("expected a UTxO map".into()))?;
+    if typed.len() != wire.len() {
+        return Err(QueryError::InvalidResponse(
+            "duplicate transaction input aliases".into(),
+        ));
     }
+    Ok(typed)
 }
 
 /// The full parameter object, with every JSON number represented as a string.
@@ -326,6 +351,35 @@ fn exact_numbers(json: Json) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Exercise the same fixture cases against typed balance rules. Decimal/hex
+    // parsing here constructs test inputs; live queries aggregate ledger values.
+    trait FixtureBalances {
+        fn asset_balances(&self) -> Result<Vec<AssetAmount>, QueryError>;
+    }
+
+    impl FixtureBalances for UtxoInformation {
+        fn asset_balances(&self) -> Result<Vec<AssetAmount>, QueryError> {
+            let entries = self
+                .utxos
+                .iter()
+                .flat_map(|output| &output.assets)
+                .map(|asset| {
+                    let policy = hex::decode(&asset.policy_id)
+                        .map_err(|_| QueryError::InvalidResponse("invalid asset policy".into()))?;
+                    let name = hex::decode(&asset.asset_name)
+                        .map_err(|_| QueryError::InvalidResponse("invalid asset name".into()))?;
+                    let identity = AssetId::new(&policy, &name).map_err(invalid_asset)?;
+                    let quantity = asset.quantity.parse().map_err(|_| {
+                        QueryError::InvalidResponse("invalid asset quantity".into())
+                    })?;
+                    Ok((identity, quantity))
+                })
+                .collect::<Result<Vec<_>, QueryError>>()?;
+            let balances = AssetBalances::from_entries(entries).map_err(invalid_asset)?;
+            Ok(render_asset_balances(balances))
+        }
+    }
 
     fn output(assets: &[(&str, &str, &str)]) -> OutputInformation {
         OutputInformation {
@@ -443,5 +497,48 @@ mod tests {
             holdings.asset_balances(),
             Err(QueryError::InvalidResponse(_))
         ));
+    }
+
+    #[test]
+    fn ledger_balance_query_filters_addresses_and_keeps_exact_large_totals() {
+        let owner = "addr_test1qzmhcdm7kem22gfvpfarhkl3wlyvs7yhdq7540n7rmt740g04uj2h7takplez6v84djvjdxrj5ujq9lmz2pl5layp2jsgll8na";
+        let other = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
+        let policy = "11".repeat(28);
+        let snapshot = serde_json::json!({
+            format!("{}#0", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"":u64::MAX}}},
+            format!("{}#1", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"":1}}},
+            format!("{}#2", "aa".repeat(32)): {"address":other, "value":{"lovelace":1, &policy:{"":7}}},
+        });
+        let holdings =
+            UtxoInformation::decode(snapshot, &UtxoFilter::new(Some(owner), None).unwrap())
+                .unwrap();
+        let balances = holdings.asset_balances().unwrap();
+        assert_eq!(
+            serde_json::to_value(balances).unwrap(),
+            serde_json::json!([
+                {"policyId":policy,"assetName":"","quantity":"18446744073709551616"}
+            ])
+        );
+    }
+
+    #[test]
+    fn ledger_balance_query_rejects_malformed_outputs_before_filtering() {
+        let owner = "addr_test1qzmhcdm7kem22gfvpfarhkl3wlyvs7yhdq7540n7rmt740g04uj2h7takplez6v84djvjdxrj5ujq9lmz2pl5layp2jsgll8na";
+        let other = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
+        let policy = "11".repeat(28);
+        for quantity in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("invalid"),
+        ] {
+            let snapshot = serde_json::json!({
+                format!("{}#0", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"01":1}}},
+                format!("{}#1", "aa".repeat(32)): {"address":other, "value":{"lovelace":1, &policy:{"01":quantity}}},
+            });
+            assert!(matches!(
+                UtxoInformation::decode(snapshot, &UtxoFilter::new(Some(owner), None).unwrap()),
+                Err(QueryError::InvalidResponse(_))
+            ));
+        }
     }
 }

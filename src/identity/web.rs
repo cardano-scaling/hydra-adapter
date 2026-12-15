@@ -1,4 +1,4 @@
-use super::{IdentityError, IdentitySessions, proof::OwnershipProof};
+use super::{IdentityError, IdentitySessions, presentation, proof::OwnershipProof};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -22,7 +22,7 @@ impl IdentitySessions {
             .layer(DefaultBodyLimit::max(32 * 1024))
             .route_layer(middleware::from_fn_with_state(
                 self.origin.clone(),
-                crate::signing::web::boundary,
+                crate::browser_http::boundary,
             ))
             .with_state(self.clone())
     }
@@ -33,7 +33,7 @@ async fn page(
     Path(token): Path<String>,
 ) -> Result<Response, IdentityError> {
     sessions.view(&token)?;
-    Ok(crate::signing::web::file(
+    Ok(crate::browser_http::file(
         "text/html; charset=utf-8",
         include_bytes!("../../web/dist/identity.html"),
     ))
@@ -44,8 +44,9 @@ async fn asset(
     Path((token, name)): Path<(String, String)>,
 ) -> Result<Response, IdentityError> {
     sessions.view(&token)?;
-    use crate::signing::web::file;
+    use crate::browser_http::file;
     Ok(match name.as_str() {
+        "api.js" => file("text/javascript", include_bytes!("../../web/dist/api.js")),
         "identity.js" => file(
             "text/javascript",
             include_bytes!("../../web/dist/identity.js"),
@@ -76,7 +77,10 @@ async fn request(
     State(sessions): State<IdentitySessions>,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, IdentityError> {
-    sessions.view(&token).map(Json)
+    sessions
+        .view(&token)
+        .map(presentation::verification)
+        .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -90,7 +94,10 @@ async fn challenge(
     Path(token): Path<String>,
     Json(request): Json<AddressRequest>,
 ) -> Result<Json<Value>, IdentityError> {
-    sessions.challenge(&token, &request.address).map(Json)
+    sessions
+        .prepare_challenge(&token, &request.address)
+        .map(presentation::challenge)
+        .map(Json)
 }
 
 async fn verify(
@@ -98,14 +105,18 @@ async fn verify(
     Path(token): Path<String>,
     Json(proof): Json<OwnershipProof>,
 ) -> Result<Json<Value>, IdentityError> {
-    sessions.verify(&token, &proof).map(Json)
+    sessions
+        .verify(&token, &proof)
+        .map(|()| Json(json!({"status": "verified"})))
 }
 
 async fn cancel(
     State(sessions): State<IdentitySessions>,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, IdentityError> {
-    sessions.cancel(&token).map(Json)
+    sessions
+        .cancel(&token)
+        .map(|()| Json(json!({"status": "cancelled"})))
 }
 
 impl IntoResponse for IdentityError {

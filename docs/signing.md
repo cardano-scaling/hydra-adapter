@@ -114,7 +114,16 @@ cannot be revoked, and browser memory erasure is not guaranteed.
 - `unknown`: delivery/result is uncertain; do not automatically retry.
 
 The tool never retries a transaction POST. A browser retry cannot trigger a
-second submission in the same session. State is in memory: a restart loses
+second submission in the same session. On Ctrl-C or SIGTERM the executable
+stops admission and concurrently waits up to 5 seconds for HTTP handlers and
+45 seconds for its tracked submission. If the submission wait expires, delivery
+remains uncertain; interruption does not mean that the transaction was rejected.
+Runtime exit closes remaining HTTP connections. Applications embedding the Rust
+service can use `server::Adapter::serve` for coordinated draining, or call
+`shutdown(timeout)` for signing after stopping their own HTTP admission. An HTTP
+timeout report does not forcibly close connections in a runtime they keep running.
+
+State is in memory: a restart loses
 outcomes and signatures. Do not reload the same manifest after uncertain delivery
 without checking the chain/Head first. Deposit validity deadlines also apply;
 creating another signing link does not extend a transaction's ledger validity.

@@ -3,6 +3,7 @@ import {
   mergeWalletWitnesses,
   describeTransaction,
 } from './signer.js';
+import { createApi } from './api.js';
 const $ = (id) => document.getElementById(id);
 const wallets = new Map();
 let request;
@@ -11,6 +12,9 @@ let worker;
 let active = true;
 let busy = false;
 let expiry;
+const api = createApi(location.href, () =>
+  finish('This signing request has ended.'),
+);
 
 function message(text) {
   $('status').textContent = text;
@@ -28,18 +32,6 @@ function finish(text) {
   clearKey();
   $('controls').hidden = true;
   message(text);
-}
-
-async function api(path, options) {
-  const response = await fetch(new URL(path, location.href), {
-    cache: 'no-store',
-    ...options,
-  });
-  const data = await response.json();
-  if (response.status === 410 || response.status === 404)
-    finish('This signing request has ended.');
-  if (!response.ok) throw new Error(data.error || 'Request failed.');
-  return data;
 }
 
 async function sign(action) {

@@ -4,11 +4,15 @@ use crate::workflow::ParticipantId;
 use pallas_addresses::{Address, ShelleyAddress, ShelleyPaymentPart};
 use pallas_crypto::hash::Hash;
 
+pub(crate) mod presentation;
 mod proof;
 mod sessions;
 mod web;
 
-pub(crate) use sessions::{IdentityError, IdentitySessions, UserAction, parse_user_action};
+pub(crate) use sessions::{
+    ChallengeView, IdentityError, IdentitySessions, IdentityView, MenuSession, VerificationView,
+    VerifiedParticipant,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParticipantAddress {

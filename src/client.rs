@@ -1,6 +1,10 @@
 use crate::{
-    HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, SubmissionOutcome,
-    UtxoFilter, UtxoInformation, confirmation::TransactionUpdate,
+    HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, UtxoFilter,
+    UtxoInformation,
+    submission::{
+        L1SubmissionOutcome,
+        reconciliation::{SubmissionEvidence, SubmissionProgress},
+    },
 };
 use serde_json::Value;
 use std::time::Duration;
@@ -224,9 +228,11 @@ impl HydraClient {
     }
 
     /// Only the bound signing workflow calls this. A transport failure may follow delivery.
-    pub(crate) async fn submit_signed_l1(&self, cbor: &str) -> Value {
+    pub(crate) async fn submit_signed_l1(&self, cbor: &str) -> L1SubmissionOutcome {
         if let Err(error) = self.check_expected_head().await {
-            return serde_json::json!({"status":"notSubmitted", "reason":error.code()});
+            return L1SubmissionOutcome::NotSubmitted {
+                reason: error.code().into(),
+            };
         }
         let url = self
             .base_url
@@ -240,19 +246,25 @@ impl HydraClient {
             .send()
             .await;
         match response {
-            Err(_) => serde_json::json!({"status":"unknown", "reason":"deliveryUncertain"}),
+            Err(_) => L1SubmissionOutcome::Unknown {
+                reason: "deliveryUncertain".into(),
+                upstream_status: None,
+            },
             Ok(response) => {
                 let status = response.status().as_u16();
                 match self.response_json(response).await {
                     Ok(body) if status == 200 && body["tag"] == "TransactionSubmitted" => {
-                        serde_json::json!({"status":"submittedToL1"})
+                        L1SubmissionOutcome::SubmittedToL1
                     }
                     Ok(body) if status == 400 && body["tag"] == "FailedToPostTx" => {
-                        serde_json::json!({"status":"rejected", "reason":"L1ValidationFailed"})
+                        L1SubmissionOutcome::Rejected {
+                            reason: "L1ValidationFailed".into(),
+                        }
                     }
-                    _ => {
-                        serde_json::json!({"status":"unknown", "reason":"unexpectedResponse", "upstreamStatus":status})
-                    }
+                    _ => L1SubmissionOutcome::Unknown {
+                        reason: "unexpectedResponse".into(),
+                        upstream_status: Some(status),
+                    },
                 }
             }
         }
@@ -290,72 +302,23 @@ impl HydraClient {
 
         tokio::pin!(submission);
 
-        let mut accepted = false;
-        let mut http_outcome: Option<crate::SubmissionOutcome> = None;
-        let mut observer_error: Option<QueryError> = None;
-
+        let mut progress = SubmissionProgress::new(request.head_id, tx_id);
         loop {
-            if let Some(error) = observer_error.as_ref()
-                && let Some(outcome) = http_outcome.take()
-            {
-                if accepted {
-                    return Ok(SubmissionOutcome::Pending {
-                        head_id: request.head_id,
-                        tx_id,
-                        wait_timed_out: matches!(error, QueryError::Timeout),
-                    });
+            let evidence = tokio::select! {
+                result = &mut submission, if progress.awaiting_http() => {
+                    SubmissionEvidence::Http(result?)
                 }
-                // Preserve the HTTP uncertainty reason and status when neither source
-                // provides acceptance or a definitive outcome.
-                return Ok(outcome);
-            }
-
-            tokio::select! {
-                result = &mut submission, if http_outcome.is_none() => {
-                       match result {
-                           Ok(outcome) => {
-                              match outcome {
-                                 SubmissionOutcome::Confirmed {..} => {
-                                    return Ok(outcome);
-                                 }
-                                 SubmissionOutcome::Pending {..} => {
-                                    http_outcome = Some(outcome);
-                                    accepted = true;
-                                 }
-                                 SubmissionOutcome::Invalid {..} => {
-                                    return Ok(outcome);
-                                 }
-                                 SubmissionOutcome::Rejected {..} => {
-                                    return Ok(outcome);
-                                 }
-                                 SubmissionOutcome::Unknown {..} => {
-                                    http_outcome = Some(outcome);
-                                 }
-                              }
-                           }
-                           Err(error) => return Err(error),
-                       }
-                }
-
-                update = observer.next_update(request.head_id, tx_id, deadline), if observer_error.is_none() => {
-
-                   match update {
-                      Ok(tx_update) => {
-                        match tx_update {
-                           TransactionUpdate::Accepted => {
-                              accepted = true;
-                           }
-                           TransactionUpdate::Confirmed { snapshot_number } =>
-                              return Ok(crate::SubmissionOutcome::Confirmed { head_id: request.head_id, tx_id, snapshot_number: snapshot_number.to_string() }),
-                           TransactionUpdate::Invalid { reason } =>
-                             return Ok(crate::SubmissionOutcome::Invalid { head_id: request.head_id, tx_id, validation_error: reason }),
-                        }
-                      },
-                      Err(err) => {
-                        observer_error = Some(err);
+                update = observer.next_update(request.head_id, tx_id, deadline), if progress.observing() => {
+                    match update {
+                        Ok(update) => SubmissionEvidence::Observed(update),
+                        Err(error) => SubmissionEvidence::ObservationEnded {
+                            timed_out: matches!(error, QueryError::Timeout),
+                        },
                     }
-                   }
                 }
+            };
+            if let Some(outcome) = progress.apply(evidence) {
+                return Ok(outcome);
             }
         }
     }

@@ -27,7 +27,7 @@ struct Args {
     #[arg(long, env = "HYDRA_A2A_URL", value_parser= parse_a2a_url)]
     a2a_url: url::Url,
     #[arg(long, env = "HYDRA_NETWORK", value_enum, default_value = "preview")]
-    network: hydra_adapter::signing::SigningNetwork,
+    network: hydra_adapter::config::Network,
 }
 
 #[tokio::main]
@@ -67,35 +67,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("Hydra A2A listening on {}", listener.local_addr()?);
     let trade_store = Arc::new(Mutex::new(TradeStore::default()));
-    let app = server::router_with_signing(
+    let adapter = server::Adapter::new(
         client,
         args.a2a_url.as_str(),
         signing,
         trade_store,
         args.network,
     )?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
+    let report = adapter
+        .serve(
+            listener,
+            shutdown(),
+            Duration::from_secs(5),
+            Duration::from_secs(45),
+        )
         .await?;
+    if report.http == server::HttpShutdownOutcome::TimedOut {
+        eprintln!("HTTP shutdown deadline passed; remaining connections will be closed.");
+    }
+    if report.submission == hydra_adapter::signing::ShutdownOutcome::Interrupted {
+        eprintln!("Submission interrupted during shutdown; its delivery may be uncertain.");
+    }
     Ok(())
 }
 
 fn parse_a2a_url(value: &str) -> Result<url::Url, String> {
-    let url = url::Url::parse(value).map_err(|e| e.to_string())?;
-
-    if !["http", "https"].contains(&url.scheme()) {
-        return Err("URL scheme must be HTTP/S".to_owned());
-    }
-
-    if url.password().is_some() || !url.username().is_empty() {
-        return Err("A2A URL must not contain credentials".to_owned());
-    }
-
-    if url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
-        return Err("A2A URL must point to the server root without a query or fragment".to_owned());
-    }
-
-    Ok(url)
+    Ok(hydra_adapter::config::ServiceEndpoint::parse(value)?
+        .as_url()
+        .clone())
 }
 
 async fn shutdown() {

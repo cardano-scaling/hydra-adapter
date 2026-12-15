@@ -141,6 +141,50 @@ async fn send(app: &Running, body: &Value) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
+async fn router_recreation_preserves_sessions_without_sharing_them_between_adapters() {
+    let make_adapter = || {
+        server::Adapter::new(
+            HydraClient::new(HydraConfig {
+                node_url: "http://127.0.0.1:1".into(),
+            })
+            .unwrap(),
+            "http://127.0.0.1:8080",
+            None,
+            Arc::new(Mutex::new(TradeStore::default())),
+            hydra_adapter::config::Network::Preview,
+        )
+        .unwrap()
+    };
+    let adapter = make_adapter();
+    let first = serve(adapter.router()).await;
+    let mut message = request();
+    message["message"]["parts"][0]["data"] = json!({"operation":"menu"});
+    let (status, response) = send(&first, &message).await;
+    assert_eq!(status, 200);
+    let token = response["message"]["parts"][0]["data"]["sessionToken"]
+        .as_str()
+        .unwrap();
+
+    let second = serve(adapter.router()).await;
+    message["message"]["parts"][0]["data"] =
+        json!({"operation":"menu", "input":"4", "sessionToken":token});
+    let (status, response) = send(&second, &message).await;
+    assert_eq!(status, 200);
+    let data = &response["message"]["parts"][0]["data"];
+    assert_eq!(data["sessionToken"], token);
+    assert_eq!(data["identity"]["status"], "notConnected");
+    assert!(data.get("error").is_none());
+
+    let unrelated = serve(make_adapter().router()).await;
+    let (status, _) = send(&unrelated, &message).await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        adapter.shutdown(Duration::from_millis(10)).await,
+        hydra_adapter::signing::ShutdownOutcome::Drained,
+    );
+}
+
+#[tokio::test]
 async fn discovery_and_fresh_head_queries_use_a2a_messages() {
     let (mock, _upstream, app) = setup(HttpOptions::default()).await;
     let response = Client::new()

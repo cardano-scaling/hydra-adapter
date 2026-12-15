@@ -173,6 +173,9 @@ for (const extended of [false, true]) {
     });
     await page.locator('#file-sign').click();
     await expect(page.locator('#status')).toContainText('Address verified');
+    await expect(page.locator('#status')).toContainText(
+      'Return to your agent to check address status.',
+    );
     await expect(page.locator('#controls')).toBeHidden();
     const verified = await menu('4');
     expect(verified.identity.status).toBe('verified');

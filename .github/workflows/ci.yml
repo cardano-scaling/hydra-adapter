@@ -38,8 +38,10 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run tests
+        if: ${{ !cancelled() }}
         run: cargo test --locked
       - name: Check the signing page and browser flow
+        if: ${{ !cancelled() }}
         working-directory: web
         run: |
           npm test

@@ -1,9 +1,13 @@
 import { loadCsl } from './signer.js';
+import { createApi } from './api.js';
 const $ = (id) => document.getElementById(id);
 const wallets = new Map();
 let CSL, request, challenge, connection, worker, expiry;
 let active = true;
 let busy = false;
+const requestJson = createApi(location.href, () =>
+  finish('This verification request has ended. Return to your agent to start again.'),
+);
 
 function message(text) {
   $('status').textContent = text;
@@ -25,23 +29,16 @@ function finish(text) {
 }
 
 async function api(path, data) {
-  const response = await fetch(new URL(path, location.href), {
-    cache: 'no-store',
-    ...(data === undefined
-      ? {}
+  return requestJson(
+    path,
+    data === undefined
+      ? undefined
       : {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(data),
-        }),
-  });
-  const body = await response.json();
-  if (response.status === 404 || response.status === 410)
-    finish(
-      'This verification request has ended. Return to your agent to start again.',
-    );
-  if (!response.ok) throw new Error(body.error || 'Request failed.');
-  return body;
+        },
+  );
 }
 
 function invalidate() {
@@ -190,7 +187,7 @@ async function prove(action) {
       if (!active) return;
       await api('proof', proof);
       finish(
-        'Address verified. This page is now inactive. Return to your agent and choose 3 to check address status.',
+        'Address verified. This page is now inactive. Return to your agent to check address status.',
       );
     } finally {
       clearKey();

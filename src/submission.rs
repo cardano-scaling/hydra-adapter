@@ -5,6 +5,8 @@ use pallas_crypto::hash::Hasher;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) mod reconciliation;
+
 // Adapter resource cap; Hydra enforces the Head's separate ledger maxTxSize.
 const MAX_TRANSACTION_BYTES: usize = 512 * 1024;
 
@@ -49,7 +51,7 @@ pub enum SubmissionUncertainty {
     ResponseTooLarge,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "status",
     rename_all = "camelCase",
@@ -135,4 +137,26 @@ impl SubmissionOutcome {
             upstream_status: Some(status),
         }
     }
+}
+
+/// Result of an L1 submission attempt through Hydra. Acceptance is not confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum L1SubmissionOutcome {
+    SubmittedToL1,
+    NotSubmitted {
+        reason: String,
+    },
+    Rejected {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        upstream_status: Option<u16>,
+    },
 }

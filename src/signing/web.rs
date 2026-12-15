@@ -1,16 +1,22 @@
-use super::{SigningSession, WebError};
-use crate::HydraClient;
+use super::{
+    SigningSession,
+    model::SigningError,
+    response::{SigningRequest, SigningStatus},
+};
+use crate::{
+    HydraClient,
+    browser_http::{boundary, file},
+};
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{DefaultBodyLimit, Path, Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
-    middleware::{self, Next},
+    extract::{DefaultBodyLimit, Path, State},
+    http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[derive(Clone)]
 struct WebState {
@@ -19,12 +25,7 @@ struct WebState {
 }
 
 pub(super) fn router(session: SigningSession, client: HydraClient) -> Router {
-    let origin = session
-        .0
-        .lock()
-        .expect("signing session lock")
-        .origin
-        .clone();
+    let origin = session.endpoint.origin().to_owned();
     Router::new()
         .route("/signing/{token}/", get(page))
         .route("/signing/{token}/request", get(request).post(accept))
@@ -37,49 +38,10 @@ pub(super) fn router(session: SigningSession, client: HydraClient) -> Router {
         .with_state(WebState { session, client })
 }
 
-pub(crate) async fn boundary(
-    State(origin): State<String>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let mut response = if request.uri().query().is_some() {
-        WebError::Invalid("query parameters are not supported".into()).into_response()
-    } else if request.method() == Method::POST
-        && request
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|value| value.to_str().ok())
-            != Some(origin.as_str())
-    {
-        (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"origin does not match service"})),
-        )
-            .into_response()
-    } else {
-        next.run(request).await
-    };
-    for (key, value) in [
-        ("cache-control", "no-store"),
-        ("referrer-policy", "no-referrer"),
-        ("x-content-type-options", "nosniff"),
-        ("x-frame-options", "DENY"),
-        (
-            "content-security-policy",
-            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        ),
-    ] {
-        response
-            .headers_mut()
-            .insert(key, HeaderValue::from_static(value));
-    }
-    response
-}
-
 async fn page(
     State(state): State<WebState>,
     Path(token): Path<String>,
-) -> Result<Response, WebError> {
+) -> Result<Response, SigningError> {
     state.session.view(&token)?;
     Ok(file(
         "text/html; charset=utf-8",
@@ -90,7 +52,7 @@ async fn page(
 async fn asset(
     State(state): State<WebState>,
     Path((token, asset)): Path<(String, String)>,
-) -> Result<Response, WebError> {
+) -> Result<Response, SigningError> {
     state.session.view(&token)?;
     match asset.as_str() {
         "license.txt" => Ok(file(
@@ -100,6 +62,10 @@ async fn asset(
         "app.js" => Ok(file(
             "text/javascript",
             include_bytes!("../../web/dist/app.js"),
+        )),
+        "api.js" => Ok(file(
+            "text/javascript",
+            include_bytes!("../../web/dist/api.js"),
         )),
         "signer.js" => Ok(file(
             "text/javascript",
@@ -118,25 +84,21 @@ async fn asset(
             include_bytes!("../../web/dist/csl.wasm"),
         )),
         "style.css" => Ok(file("text/css", include_bytes!("../../web/dist/style.css"))),
-        _ => Err(WebError::Missing),
+        _ => Err(SigningError::Missing),
     }
-}
-
-pub(crate) fn file(content_type: &'static str, bytes: &'static [u8]) -> Response {
-    ([(header::CONTENT_TYPE, content_type)], Body::from(bytes)).into_response()
 }
 
 async fn request(
     State(state): State<WebState>,
     Path(token): Path<String>,
-) -> Result<Json<Value>, WebError> {
+) -> Result<Json<SigningRequest>, SigningError> {
     state.session.view(&token).map(Json)
 }
 
 async fn cancel(
     State(state): State<WebState>,
     Path(token): Path<String>,
-) -> Result<Json<Value>, WebError> {
+) -> Result<Json<SigningStatus>, SigningError> {
     state.session.cancel(&token).map(Json)
 }
 
@@ -150,15 +112,15 @@ async fn accept(
     State(state): State<WebState>,
     Path(token): Path<String>,
     Json(signed): Json<Signed>,
-) -> Result<impl IntoResponse, WebError> {
-    if let Some((cbor, target)) = state.session.accept(&token, &signed.cbor_hex)? {
-        // Submission outlives the browser connection. A retry cannot start it twice.
-        tokio::spawn(state.session.submit(state.client, cbor, target));
-    }
+) -> Result<impl IntoResponse, SigningError> {
+    state
+        .session
+        .accept_and_submit(&token, &signed.cbor_hex, state.client)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(json!({"accepted":true}))))
 }
 
-impl IntoResponse for WebError {
+impl IntoResponse for SigningError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::Missing => (

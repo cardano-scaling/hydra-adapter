@@ -1,4 +1,36 @@
 use super::*;
+use crate::config::Network as SigningNetwork;
+use crate::{agent_api::menu_session_for_test, conversation::MenuInput, identity::presentation};
+use serde_json::Value;
+
+// Preserve wire-contract assertions while exercising typed session operations.
+trait SessionTestResponses {
+    fn menu(
+        &self,
+        context: &str,
+        credential: Option<&str>,
+        input: Option<&str>,
+    ) -> Result<Value, IdentityError>;
+    fn challenge(&self, token: &str, address: &str) -> Result<Value, IdentityError>;
+}
+
+impl SessionTestResponses for IdentitySessions {
+    fn menu(
+        &self,
+        context: &str,
+        credential: Option<&str>,
+        input: Option<&str>,
+    ) -> Result<Value, IdentityError> {
+        self.resolve_menu(context, credential, MenuInput::parse(input))
+            .map(|session| menu_session_for_test(&session))
+    }
+
+    fn challenge(&self, token: &str, address: &str) -> Result<Value, IdentityError> {
+        self.prepare_challenge(token, address)
+            .map(presentation::challenge)
+    }
+}
+
 use coset::{
     CborSerializable, CoseKey, CoseSign1Builder, Header, Label, RegisteredLabel,
     TaggedCborSerializable, cbor::value::Value as Cbor, iana,

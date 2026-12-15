@@ -1,6 +1,9 @@
 use super::{OwnershipChallenge, ParticipantAddress, proof::OwnershipProof};
-use crate::{signing::SigningNetwork, workflow::ParticipantId};
-use serde_json::{Value, json};
+use crate::{
+    config::{Network, ServiceEndpoint},
+    conversation::{MenuDecision, MenuInput, decide},
+    workflow::ParticipantId,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -14,42 +17,54 @@ const MAX_SESSIONS: usize = 1024;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum UserAction {
-    ViewHeadStatus,
-    BrowseOffers,
-    ConnectAddress,
-    CheckAddressStatus,
-    ViewFunds,
-    CreateOffer,
+#[derive(Clone)]
+pub(crate) struct VerifiedParticipant {
+    pub participant_id: ParticipantId,
+    pub address: String,
+    pub network: Network,
 }
 
-pub(crate) fn parse_user_action(input: &str) -> Option<UserAction> {
-    match input.trim() {
-        "1" => Some(UserAction::ViewHeadStatus),
-        "2" => Some(UserAction::BrowseOffers),
-        "3" => Some(UserAction::ConnectAddress),
-        "4" => Some(UserAction::CheckAddressStatus),
-        "5" => Some(UserAction::ViewFunds),
-        "8" => Some(UserAction::CreateOffer),
-        _ => None,
-    }
+pub(crate) enum IdentityView {
+    NotConnected,
+    Pending,
+    Expired,
+    Cancelled,
+    Verified(VerifiedParticipant),
 }
 
-fn menu_option(number: u8, description: &str, available: bool) -> Value {
-    json!({
-        "number": number,
-        "label": format!("[{number}] {description}"),
-        "description": description,
-        "available": available,
-    })
+pub(crate) struct VerificationLink {
+    pub url: String,
+    pub expires_at: u64,
+}
+
+pub(crate) struct MenuSession {
+    pub token: String,
+    pub identity: IdentityView,
+    pub decision: MenuDecision,
+    pub verification: Option<VerificationLink>,
+}
+
+pub(crate) struct VerificationView {
+    pub participant_id: ParticipantId,
+    pub network: Network,
+    pub expires_at: u64,
+}
+
+pub(crate) struct ChallengeView {
+    pub participant_id: ParticipantId,
+    pub network: Network,
+    pub address: String,
+    pub address_hex: String,
+    pub payment_key_hash: String,
+    pub payload_hex: String,
+    pub expires_at: u64,
 }
 
 #[derive(Clone)]
 pub(crate) struct IdentitySessions {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     pub(super) origin: String,
-    network: SigningNetwork,
+    network: Network,
 }
 
 struct Session {
@@ -86,24 +101,11 @@ pub(crate) enum IdentityError {
 }
 
 impl IdentitySessions {
-    pub(crate) fn new(endpoint: &str, network: SigningNetwork) -> Result<Self, String> {
-        let url = url::Url::parse(endpoint).map_err(|_| "invalid service URL")?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(url.scheme() == "https" || (url.scheme() == "http" && local))
-            || url.host_str().is_none()
-            || url.path() != "/"
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(
-                "address verification requires an HTTPS root URL (HTTP allowed on loopback)".into(),
-            );
-        }
+    pub(crate) fn new(endpoint: &str, network: Network) -> Result<Self, String> {
+        let endpoint = ServiceEndpoint::parse(endpoint)?;
         Ok(Self {
             sessions: Arc::default(),
-            origin: url.origin().ascii_serialization(),
+            origin: endpoint.origin().to_owned(),
             network,
         })
     }
@@ -112,12 +114,12 @@ impl IdentitySessions {
         self.sessions.lock().map_err(|_| IdentityError::Unavailable)
     }
 
-    pub(crate) fn menu(
+    pub(crate) fn resolve_menu(
         &self,
         context: &str,
         credential: Option<&str>,
-        input: Option<&str>,
-    ) -> Result<Value, IdentityError> {
+        input: MenuInput,
+    ) -> Result<MenuSession, IdentityError> {
         if context.len() > 256 || credential.is_some_and(|token| token.len() != 32) {
             return Err(IdentityError::Invalid(
                 "Invalid session or conversation context".into(),
@@ -153,93 +155,64 @@ impl IdentitySessions {
                     "Invalid or expired session token or conversation context".into(),
                 )
             })?;
-        let verified = matches!(session.verification, Verification::Verified { .. });
-        let mut options = vec![
-            menu_option(1, "View Head status", true),
-            menu_option(2, "Browse trade offers", true),
-        ];
-        if !verified {
-            options.push(menu_option(3, "Connect address", true));
-        }
-        options.push(menu_option(4, "Check address status", true));
-        let mut funds = menu_option(5, "View my funds", verified);
-        if !verified {
-            funds["reason"] = json!("Verify an address first");
-        }
-        options.push(funds);
-        for (number, description, todo) in [
-            (6, "Deposit from L1", "Find L1 funds and prepare a deposit"),
-            (
-                7,
-                "Withdraw to L1 (decommit)",
-                "Withdraw ADA or tokens with Head participant approval",
-            ),
-            (8, "Create an offer", "Choose assets and set trade terms"),
-            (9, "Accept an offer", "Join a trade and review its terms"),
-            (
-                10,
-                "View my trades",
-                "Show your trades and signing progress",
-            ),
-            (11, "Cancel a trade", "Cancel an eligible trade"),
-        ] {
-            let mut option = menu_option(number, description, false);
-            option["todo"] = json!(todo);
-            options.push(option);
-        }
-        let mut data = json!({"prompt":"Select an action:","options":options,"sessionToken":token});
-        match (input, input.and_then(parse_user_action)) {
-            (None, _)
-            | (
-                _,
-                Some(
-                    UserAction::ViewHeadStatus
-                    | UserAction::BrowseOffers
-                    | UserAction::CheckAddressStatus,
-                ),
-            ) => {}
-            (_, Some(UserAction::ViewFunds)) if verified => {}
-            (_, Some(UserAction::ConnectAddress)) if !verified => {
-                let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);
-                if !existing {
-                    let lifetime = CHALLENGE_TTL.min(session.expires_at.duration_since(now));
-                    let expires_unix = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(|_| IdentityError::Unavailable)?
-                        .as_secs()
-                        + lifetime.as_secs();
-                    session.verification = Verification::Pending {
-                        token: uuid::Uuid::new_v4().simple().to_string(),
-                        expires_at: now + lifetime,
-                        expires_unix,
-                        challenge: None,
-                    };
-                }
-                if let Verification::Pending {
-                    token,
-                    expires_unix,
-                    ..
-                } = &session.verification
-                {
-                    data["verificationUrl"] = json!(format!("{}/identity/{token}/", self.origin));
-                    data["verificationExpiresAt"] = json!(expires_unix);
-                }
-            }
-            _ => data["error"] = json!("Choose one of the available numbers"),
-        }
-        data["identity"] = match &session.verification {
-            Verification::NotStarted => json!({"status":"notConnected"}),
-            Verification::Pending { expires_at, .. } => {
-                json!({"status":if now >= *expires_at {"expired"} else {"pending"}})
-            }
-            Verification::Cancelled { .. } => json!({"status":"cancelled"}),
-            Verification::Verified { address, .. } => json!({
-                "status":"verified", "participantId":session.participant_id,
-                "address":address.address.to_bech32().map_err(|_| IdentityError::Unavailable)?,
-                "network":self.network,
+        let verified = match &session.verification {
+            Verification::Verified { address, .. } => Some(VerifiedParticipant {
+                participant_id: session.participant_id,
+                address: address
+                    .address
+                    .to_bech32()
+                    .map_err(|_| IdentityError::Unavailable)?,
+                network: self.network,
             }),
+            _ => None,
         };
-        Ok(data)
+        let decision = decide(input, verified.clone());
+        let verification = if matches!(decision, MenuDecision::ConnectAddress) {
+            let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);
+            if !existing {
+                let lifetime = CHALLENGE_TTL.min(session.expires_at.duration_since(now));
+                let expires_unix = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| IdentityError::Unavailable)?
+                    .as_secs()
+                    + lifetime.as_secs();
+                session.verification = Verification::Pending {
+                    token: uuid::Uuid::new_v4().simple().to_string(),
+                    expires_at: now + lifetime,
+                    expires_unix,
+                    challenge: None,
+                };
+            }
+            let Verification::Pending {
+                token,
+                expires_unix,
+                ..
+            } = &session.verification
+            else {
+                return Err(IdentityError::Unavailable);
+            };
+            Some(VerificationLink {
+                url: format!("{}/identity/{token}/", self.origin),
+                expires_at: *expires_unix,
+            })
+        } else {
+            None
+        };
+        let identity = match &session.verification {
+            Verification::NotStarted => IdentityView::NotConnected,
+            Verification::Pending { expires_at, .. } if now >= *expires_at => IdentityView::Expired,
+            Verification::Pending { .. } => IdentityView::Pending,
+            Verification::Cancelled { .. } => IdentityView::Cancelled,
+            Verification::Verified { .. } => {
+                IdentityView::Verified(verified.ok_or(IdentityError::Unavailable)?)
+            }
+        };
+        Ok(MenuSession {
+            token,
+            identity,
+            decision,
+            verification,
+        })
     }
 
     pub(crate) fn verified_address(
@@ -284,24 +257,30 @@ impl IdentitySessions {
         }
     }
 
-    pub(super) fn view(&self, token: &str) -> Result<Value, IdentityError> {
+    pub(super) fn view(&self, token: &str) -> Result<VerificationView, IdentityError> {
         let mut sessions = self.lock()?;
         let session = Self::pending(&mut sessions, token, Instant::now())?;
         let Verification::Pending { expires_unix, .. } = &session.verification else {
             return Err(IdentityError::Gone);
         };
-        Ok(
-            json!({"participantId":session.participant_id,"network":self.network,"expiresAt":expires_unix}),
-        )
+        Ok(VerificationView {
+            participant_id: session.participant_id,
+            network: self.network,
+            expires_at: *expires_unix,
+        })
     }
 
-    pub(super) fn challenge(&self, token: &str, text: &str) -> Result<Value, IdentityError> {
+    pub(super) fn prepare_challenge(
+        &self,
+        token: &str,
+        text: &str,
+    ) -> Result<ChallengeView, IdentityError> {
         if text.len() > 256 {
             return Err(IdentityError::Invalid("Address is too long".into()));
         }
         let address = ParticipantAddress::try_from(text.trim())
             .map_err(|e| IdentityError::Invalid(e.to_string()))?;
-        let expected = if matches!(self.network, SigningNetwork::Mainnet) {
+        let expected = if matches!(self.network, Network::Mainnet) {
             1
         } else {
             0
@@ -331,20 +310,22 @@ impl IdentitySessions {
             ));
         }
         let challenge = challenge.as_ref().ok_or(IdentityError::Unavailable)?;
-        Ok(json!({
-            "participantId":challenge.participant_id, "network":self.network,
-            "address":challenge.address.address.to_bech32().map_err(|_| IdentityError::Unavailable)?,
-            "addressHex":hex::encode(challenge.address.address.to_vec()),
-            "paymentKeyHash":challenge.address.payment_key_hash().to_string(),
-            "payloadHex":hex::encode(&challenge.payload), "expiresAt":expires_unix,
-        }))
+        Ok(ChallengeView {
+            participant_id: challenge.participant_id,
+            network: self.network,
+            address: challenge
+                .address
+                .address
+                .to_bech32()
+                .map_err(|_| IdentityError::Unavailable)?,
+            address_hex: hex::encode(challenge.address.address.to_vec()),
+            payment_key_hash: challenge.address.payment_key_hash().to_string(),
+            payload_hex: hex::encode(&challenge.payload),
+            expires_at: *expires_unix,
+        })
     }
 
-    pub(super) fn verify(
-        &self,
-        token: &str,
-        proof: &OwnershipProof,
-    ) -> Result<Value, IdentityError> {
+    pub(super) fn verify(&self, token: &str, proof: &OwnershipProof) -> Result<(), IdentityError> {
         let mut sessions = self.lock()?;
         let session = Self::pending(&mut sessions, token, Instant::now())?;
         let Verification::Pending {
@@ -368,15 +349,15 @@ impl IdentitySessions {
             token: token.into(),
             address: challenge.address.clone(),
         };
-        Ok(json!({"status":"verified"}))
+        Ok(())
     }
 
-    pub(super) fn cancel(&self, token: &str) -> Result<Value, IdentityError> {
+    pub(super) fn cancel(&self, token: &str) -> Result<(), IdentityError> {
         let mut sessions = self.lock()?;
         let session = Self::pending(&mut sessions, token, Instant::now())?;
         session.verification = Verification::Cancelled {
             token: token.into(),
         };
-        Ok(json!({"status":"cancelled"}))
+        Ok(())
     }
 }
