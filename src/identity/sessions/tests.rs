@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::Network as SigningNetwork;
-use crate::{agent_api::menu_session_for_test, conversation::MenuInput, identity::presentation};
+use crate::{agent_api::menu_session_for_test, identity::presentation};
 use serde_json::Value;
 
 // Preserve wire-contract assertions while exercising typed session operations.
@@ -21,7 +21,7 @@ impl SessionTestResponses for IdentitySessions {
         credential: Option<&str>,
         input: Option<&str>,
     ) -> Result<Value, IdentityError> {
-        self.resolve_menu(context, credential, MenuInput::parse(input))
+        self.resolve_menu(context, credential, input)
             .map(|session| menu_session_for_test(&session))
     }
 

@@ -13,6 +13,7 @@ pub use submission::{SubmissionOutcome, SubmissionRequest, SubmissionUncertainty
 mod agent_api;
 mod confirmation;
 mod identity;
+mod offer;
 mod trade_store;
 mod types;
 mod utxo;

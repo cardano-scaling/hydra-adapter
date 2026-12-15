@@ -9,6 +9,8 @@ Unlike the [architecture graph](architecture.md), return paths are explicit.
 
 The session supplies the verified address. The client fetches the Head snapshot
 and filters its outputs locally before returning typed data to the application.
+The session builds a typed menu and resolves input against its available
+choices; the response presenter renders that same menu definition.
 
 ```mermaid
 sequenceDiagram

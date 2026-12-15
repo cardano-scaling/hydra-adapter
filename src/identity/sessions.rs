@@ -1,7 +1,7 @@
 use super::{OwnershipChallenge, ParticipantAddress, proof::OwnershipProof};
 use crate::{
     config::{Network, ServiceEndpoint},
-    conversation::{MenuDecision, MenuInput, decide},
+    conversation::{MenuDecision, MenuInput, UserAction, decide, main_menu, menu::Menu},
     workflow::ParticipantId,
 };
 use std::{
@@ -41,6 +41,7 @@ pub(crate) struct MenuSession {
     pub token: String,
     pub identity: IdentityView,
     pub decision: MenuDecision,
+    pub menu: Menu<UserAction>,
     pub verification: Option<VerificationLink>,
 }
 
@@ -118,7 +119,7 @@ impl IdentitySessions {
         &self,
         context: &str,
         credential: Option<&str>,
-        input: MenuInput,
+        input: Option<&str>,
     ) -> Result<MenuSession, IdentityError> {
         if context.len() > 256 || credential.is_some_and(|token| token.len() != 32) {
             return Err(IdentityError::Invalid(
@@ -166,7 +167,8 @@ impl IdentitySessions {
             }),
             _ => None,
         };
-        let decision = decide(input, verified.clone());
+        let menu = main_menu(verified.is_some());
+        let decision = decide(MenuInput::parse(input, &menu), verified.clone());
         let verification = if matches!(decision, MenuDecision::ConnectAddress) {
             let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);
             if !existing {
@@ -211,6 +213,7 @@ impl IdentitySessions {
             token,
             identity,
             decision,
+            menu,
             verification,
         })
     }

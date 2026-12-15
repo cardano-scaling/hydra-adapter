@@ -57,7 +57,7 @@ flowchart TD
     Agents["AI agents and ordinary A2A clients"] --> API["agent_api.rs and presentation"]
     Browser["Browser UI and api.js transport"] --> Web["Identity and signing HTTP routes"]
     API --> App["application.rs: action orchestration"]
-    App --> Menu["conversation.rs: typed menu decisions"]
+    App --> Menu["conversation.rs and menu.rs: typed choices and decisions"]
     App --> Identity["identity/sessions.rs: session operations"]
     Web --> Identity
     Identity --> Menu
@@ -80,11 +80,23 @@ assets. Presentation modules construct JSON and links; they cannot make an
 otherwise unavailable action executable. The public surface remains restricted
 A2A plus the identity and optional signing routes, not a raw Hydra proxy.
 
+Menu choices are typed before rendering. `conversation.rs` defines the main
+actions, descriptions and availability in one place. `conversation/menu.rs`
+assigns one-based numbers before filtering hidden entries, so hiding Connect
+address preserves the remaining main-menu numbers. A session builds one
+`Menu<UserAction>` for both input resolution and the response presenter;
+unavailable or hidden choices cannot resolve to actions.
+
+`Menu<Action>` also supports other screens with their own action enums. Its
+resolver only selects from that menu's entries. Secondary offer screens and
+their session transitions remain future integration work; this shared type
+does not enable offer creation by itself.
+
 ## Where to change what
 
 | Feature | Decisions and invariants | Effects and coordination | Presentation or wire format |
 | --- | --- | --- | --- |
-| Menu and funds | [`conversation.rs`](../src/conversation.rs) | [`application.rs`](../src/application.rs) | [`agent_api.rs`](../src/agent_api.rs), [`agent_api/presentation.rs`](../src/agent_api/presentation.rs) |
+| Menu and funds | [`conversation.rs`](../src/conversation.rs), [`conversation/menu.rs`](../src/conversation/menu.rs) | [`application.rs`](../src/application.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) | [`agent_api.rs`](../src/agent_api.rs), [`agent_api/presentation.rs`](../src/agent_api/presentation.rs) |
 | Identity | [`identity.rs`](../src/identity.rs), [`identity/proof.rs`](../src/identity/proof.rs) | [`identity/sessions.rs`](../src/identity/sessions.rs) | [`identity/web.rs`](../src/identity/web.rs), [`identity/presentation.rs`](../src/identity/presentation.rs) |
 | Trade state | [`workflow.rs`](../src/workflow.rs) | [`trade_store.rs`](../src/trade_store.rs) | A2A presentation; trade actions remain disabled |
 | Asset identity and amounts | [`assets.rs`](../src/assets.rs) | Head queries through `HydraClient` | [`information.rs`](../src/information.rs), [`utxo.rs`](../src/utxo.rs) |

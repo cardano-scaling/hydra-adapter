@@ -1,5 +1,8 @@
-//! Main-menu decisions. No transport, JSON, storage, or network effects belong here.
+//! Menu definitions and decisions. No transport, JSON, storage, or network effects belong here.
+pub(crate) mod menu;
+
 use crate::identity::VerifiedParticipant;
+use menu::{Availability, Menu, MenuEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UserAction {
@@ -8,19 +11,79 @@ pub(crate) enum UserAction {
     ConnectAddress,
     CheckAddressStatus,
     ViewFunds,
+    Deposit,
+    Withdraw,
     CreateOffer,
+    AcceptOffer,
+    ViewTrades,
+    CancelTrade,
 }
 
-pub(crate) fn parse_user_action(input: &str) -> Option<UserAction> {
-    match input.trim() {
-        "1" => Some(UserAction::ViewHeadStatus),
-        "2" => Some(UserAction::BrowseOffers),
-        "3" => Some(UserAction::ConnectAddress),
-        "4" => Some(UserAction::CheckAddressStatus),
-        "5" => Some(UserAction::ViewFunds),
-        "8" => Some(UserAction::CreateOffer),
-        _ => None,
+impl UserAction {
+    // This order is the main menu's numbering contract. Number before hiding
+    // items so verification never changes the meaning of an existing number.
+    const ALL: [Self; 11] = [
+        Self::ViewHeadStatus,
+        Self::BrowseOffers,
+        Self::ConnectAddress,
+        Self::CheckAddressStatus,
+        Self::ViewFunds,
+        Self::Deposit,
+        Self::Withdraw,
+        Self::CreateOffer,
+        Self::AcceptOffer,
+        Self::ViewTrades,
+        Self::CancelTrade,
+    ];
+
+    fn definition(self, verified: bool) -> Option<(&'static str, Availability)> {
+        use Availability::{Available, Todo, Unavailable};
+        Some(match self {
+            Self::ViewHeadStatus => ("View Head status", Available),
+            Self::BrowseOffers => ("Browse trade offers", Available),
+            Self::ConnectAddress if verified => return None,
+            Self::ConnectAddress => ("Connect address", Available),
+            Self::CheckAddressStatus => ("Check address status", Available),
+            Self::ViewFunds => (
+                "View my funds",
+                if verified {
+                    Available
+                } else {
+                    Unavailable("Verify an address first")
+                },
+            ),
+            Self::Deposit => (
+                "Deposit from L1",
+                Todo("Find L1 funds and prepare a deposit"),
+            ),
+            Self::Withdraw => (
+                "Withdraw to L1 (decommit)",
+                Todo("Withdraw ADA or tokens with Head participant approval"),
+            ),
+            Self::CreateOffer => ("Create an offer", Todo("Choose assets and set trade terms")),
+            Self::AcceptOffer => ("Accept an offer", Todo("Join a trade and review its terms")),
+            Self::ViewTrades => (
+                "View my trades",
+                Todo("Show your trades and signing progress"),
+            ),
+            Self::CancelTrade => ("Cancel a trade", Todo("Cancel an eligible trade")),
+        })
     }
+}
+
+pub(crate) fn main_menu(verified: bool) -> Menu<UserAction> {
+    Menu::new(
+        "Select an action:",
+        UserAction::ALL.map(|action| {
+            action
+                .definition(verified)
+                .map(|(description, availability)| MenuEntry {
+                    action,
+                    description: description.into(),
+                    availability,
+                })
+        }),
+    )
 }
 
 pub(crate) enum MenuInput {
@@ -30,10 +93,13 @@ pub(crate) enum MenuInput {
 }
 
 impl MenuInput {
-    pub(crate) fn parse(input: Option<&str>) -> Self {
+    pub(crate) fn parse(input: Option<&str>, menu: &Menu<UserAction>) -> Self {
         match input {
             None => Self::Open,
-            Some(input) => parse_user_action(input).map_or(Self::Invalid, Self::Action),
+            Some(input) => menu
+                .resolve(input)
+                .copied()
+                .map_or(Self::Invalid, Self::Action),
         }
     }
 }
@@ -48,14 +114,9 @@ pub(crate) enum MenuDecision {
 }
 
 pub(crate) fn is_available(action: UserAction, verified: bool) -> bool {
-    match action {
-        UserAction::ViewHeadStatus | UserAction::BrowseOffers | UserAction::CheckAddressStatus => {
-            true
-        }
-        UserAction::ConnectAddress => !verified,
-        UserAction::ViewFunds => verified,
-        UserAction::CreateOffer => false,
-    }
+    action
+        .definition(verified)
+        .is_some_and(|(_, availability)| availability.is_available())
 }
 
 pub(crate) fn decide(input: MenuInput, participant: Option<VerifiedParticipant>) -> MenuDecision {
@@ -76,7 +137,12 @@ pub(crate) fn decide(input: MenuInput, participant: Option<VerifiedParticipant>)
             Some(participant) => MenuDecision::ViewFunds(participant),
             None => MenuDecision::RejectInput,
         },
-        UserAction::CreateOffer => MenuDecision::RejectInput,
+        UserAction::Deposit
+        | UserAction::Withdraw
+        | UserAction::CreateOffer
+        | UserAction::AcceptOffer
+        | UserAction::ViewTrades
+        | UserAction::CancelTrade => MenuDecision::RejectInput,
     }
 }
 
@@ -143,7 +209,12 @@ mod tests {
                 (UserAction::ConnectAddress, true, false),
                 (UserAction::CheckAddressStatus, true, true),
                 (UserAction::ViewFunds, false, true),
+                (UserAction::Deposit, false, false),
+                (UserAction::Withdraw, false, false),
                 (UserAction::CreateOffer, false, false),
+                (UserAction::AcceptOffer, false, false),
+                (UserAction::ViewTrades, false, false),
+                (UserAction::CancelTrade, false, false),
             ] {
                 let expected = if verified {
                     verified_allowed
@@ -168,7 +239,10 @@ mod tests {
     #[test]
     fn menu_action_accepts_the_displayed_number_with_surrounding_whitespace() {
         for input in ["1", " 1 ", "\t1\n"] {
-            assert_eq!(parse_user_action(input), Some(UserAction::ViewHeadStatus));
+            assert_eq!(
+                main_menu(false).resolve(input),
+                Some(&UserAction::ViewHeadStatus)
+            );
         }
     }
 
@@ -177,7 +251,49 @@ mod tests {
         for input in [
             "", " ", "0", "6", "10", "01", "+1", "1.0", "1 please", "buy", "1 2",
         ] {
-            assert_eq!(parse_user_action(input), None, "input: {input:?}");
+            assert_eq!(main_menu(false).resolve(input), None, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn main_menu_numbers_are_unique_and_stable_after_verification() {
+        let guest = main_menu(false);
+        let verified = main_menu(true);
+        assert_eq!(
+            guest.items().map(|item| item.number()).collect::<Vec<_>>(),
+            (1..=11).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            verified
+                .items()
+                .map(|item| item.number())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 4, 5, 6, 7, 8, 9, 10, 11]
+        );
+        assert_eq!(guest.resolve("3"), Some(&UserAction::ConnectAddress));
+        assert_eq!(verified.resolve("3"), None);
+        assert_eq!(verified.resolve("4"), Some(&UserAction::CheckAddressStatus));
+        assert_eq!(guest.resolve("5"), None);
+        assert_eq!(verified.resolve("5"), Some(&UserAction::ViewFunds));
+        for number in 6..=11 {
+            assert_eq!(guest.resolve(&number.to_string()), None);
+            assert_eq!(verified.resolve(&number.to_string()), None);
+        }
+    }
+
+    #[test]
+    fn menu_rejects_noncanonical_and_overflowing_numbers() {
+        for input in [
+            "00",
+            "01",
+            "+1",
+            "-1",
+            "١",
+            "１",
+            "1\n2",
+            "999999999999999999999999999999999999999999999999999999",
+        ] {
+            assert_eq!(main_menu(false).resolve(input), None, "input: {input:?}");
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Application orchestration. Decisions are typed; transport rendering lives elsewhere.
 use crate::{
     HeadInformation, HeadStateKind, HydraClient, QueryError, UtxoFilter, UtxoInformation,
-    conversation::{MenuDecision, MenuInput},
+    conversation::MenuDecision,
     identity::{IdentityError, IdentitySessions, MenuSession},
     signing::{SigningSession, SigningStatus},
     trade_store::TradeStore,
@@ -80,7 +80,7 @@ impl Application {
     ) -> Result<MenuReply, ApplicationError> {
         let session = self
             .identities
-            .resolve_menu(context, credential, MenuInput::parse(input))
+            .resolve_menu(context, credential, input)
             .map_err(ApplicationError::Identity)?;
         let content = match &session.decision {
             MenuDecision::ViewHeadStatus => MenuContent::Head(self.client.head().await),
