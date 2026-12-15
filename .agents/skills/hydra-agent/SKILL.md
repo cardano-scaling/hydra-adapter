@@ -15,6 +15,12 @@ tools; no separate client or SDK is required. Keep replies concise and show the
 service's actual results. This skill describes the current prototype, not the
 planned marketplace.
 
+Using a remote adapter is a service-client task, not work on a local repository.
+Do not inspect local checkouts, load Obsidian project notes, or update development
+plans just to show or use the menu. Those workflows apply when the user asks to
+develop, debug, or deploy a local project. Follow explicit user instructions if
+they request that additional work.
+
 These instructions can be read directly from GitHub in any agent conversation.
 Do not require a local checkout, an installed skill, or a particular working
 directory. Read the linked references over HTTPS when needed. If GitHub's HTML
@@ -44,6 +50,21 @@ the returned choices. The user does not need to request the menu or state a
 goal first. Read Head state only when requested. A Head being Open does not
 imply that the user has funds.
 
+## Keep interaction fast
+
+- Read startup instructions, this skill and the Agent Card once when connecting.
+  Reuse them for subsequent choices in the same conversation and service.
+  Refresh if the service URL changes, the user requests it, or responses show
+  that the API contract has changed. Read reference documents only when needed.
+- Use a direct HTTP tool. When using a shell, send the request and decode its
+  response in one tool call. Do not open a browser just to call the A2A API.
+- Make one menu request per user selection. Each response already includes the
+  updated menu; do not fetch it again or add unrequested status/funds queries.
+- Display the result and returned menu concisely after the request succeeds.
+  A routine numeric choice does not need a new plan or repeated explanations.
+- On a connection or HTTP failure, report it promptly. Do not loop through
+  retries, alternate URLs, or document reloads to conceal an unavailable service.
+
 ## Send A2A requests
 
 POST to `{base}/message:send` with these headers:
@@ -53,12 +74,15 @@ Content-Type: application/a2a+json
 A2A-Version: 1.0
 ```
 
-Open the menu with this envelope, replacing `messageId` with a fresh UUID:
+Open the menu with this envelope, replacing `messageId` with a fresh unique
+string. A UUID is optional. Generate the ID in the same runtime that sends the
+HTTP request, using its supported APIs; do not assume a browser `crypto` global
+exists in a tool-orchestration runtime.
 
 ```json
 {
   "message": {
-    "messageId": "REPLACE_WITH_A_FRESH_UUID",
+    "messageId": "REPLACE_WITH_A_FRESH_MESSAGE_ID",
     "role": "ROLE_USER",
     "parts": [{"data": {"operation": "menu"}}]
   }
