@@ -146,7 +146,8 @@ the compatibility tests.
 ## Development
 
 Start with the [architecture and contributor guide](docs/architecture.md) for
-the component diagram, request flows, and where to make changes.
+the component diagram and where to make changes. The [data-flow diagrams](docs/data-flow.md)
+show requests, responses, and asynchronous events.
 
 From a local checkout, build the browser assets before compiling Rust:
 

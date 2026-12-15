@@ -50,6 +50,7 @@ A restart still loses sessions and outcomes and cannot undo a delivered transact
 
 Arrows show calls or component use. Typed results return through the same
 callers and are rendered by their response modules.
+See [Data flow](data-flow.md) for request, response and asynchronous-event sequences.
 
 ```mermaid
 flowchart TD

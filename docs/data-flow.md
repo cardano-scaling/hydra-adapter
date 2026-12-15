@@ -1,0 +1,150 @@
+# Data flow
+
+These diagrams show how data moves through the implemented adapter. Read each
+sequence from top to bottom: solid arrows are requests or calls, dashed arrows
+are responses, and open arrowheads mark asynchronous messages or work.
+Unlike the [architecture graph](architecture.md), return paths are explicit.
+
+## Read funds
+
+The session supplies the verified address. The client fetches the Head snapshot
+and filters its outputs locally before returning typed data to the application.
+
+```mermaid
+sequenceDiagram
+    participant User as Agent or A2A client
+    participant API as A2A transport and presenter
+    participant App as Application
+    participant Identity as Identity sessions and menu rules
+    participant Client as HydraClient and decoding
+    participant Node as Hydra node
+
+    User->>API: Menu input 5, contextId, sessionToken
+    API->>App: Decoded menu request
+    App->>Identity: Resolve session and menu decision
+    Identity-->>App: Verified participant and ViewFunds decision
+    App->>Identity: Recheck session and obtain verified address
+    Identity-->>App: Address
+    App->>Client: Read Head
+    Client->>Node: GET /head
+    Node-->>Client: Head state and identifier JSON
+    Client-->>App: Typed HeadInformation
+    Note over App: Require an Open Head
+    App->>Client: Read UTxOs with verified-address filter
+    opt Expected Head configured
+        Client->>Node: GET /head
+        Node-->>Client: Head identifier for preflight check
+    end
+    Client->>Node: GET /snapshot/utxo
+    Node-->>Client: Snapshot UTxO JSON
+    Client->>Client: Validate snapshot and filter outputs by address
+    Client-->>App: Typed UtxoInformation
+    App-->>API: MenuReply containing FundsReply
+    API-->>User: A2A JSON with menu and address/l1/l2 funds
+```
+
+This shows the successful path. An unavailable action starts no funds query;
+an upstream failure is rendered as an error, never an empty balance. Head and
+snapshot queries are separate observations, not an atomic balance reservation.
+L1 funds currently report `notConfigured`.
+
+## Verify ownership of an address
+
+The agent receives a browser link. The browser returns a signed proof, and the
+session stores the verified address for later menu requests.
+
+```mermaid
+sequenceDiagram
+    participant Agent as Agent or A2A client
+    participant API as A2A transport and application
+    participant Identity as Identity sessions and proof rules
+    participant Browser as Browser verification page
+    participant Web as Identity HTTP routes
+
+    Agent->>API: Menu input 3 with conversation credentials
+    API->>Identity: Resolve ConnectAddress and issue verification link
+    Identity-->>API: Session view and browser link
+    API-->>Agent: Menu JSON with verification link
+    Note over Agent,Browser: User opens the link
+    Browser->>Web: Request challenge for selected address
+    Web->>Identity: Prepare challenge bound to session and address
+    Identity-->>Web: Typed challenge
+    Web-->>Browser: Challenge JSON
+    Browser->>Browser: Sign locally using wallet or key file
+    Browser->>Web: POST signed ownership proof
+    Web->>Identity: Verify proof and consume challenge atomically
+    Identity->>Identity: Store verified address
+    Identity-->>Web: Verification succeeded
+    Web-->>Browser: Verified status JSON
+    Agent->>API: Menu input 4 with conversation credentials
+    API->>Identity: Read session state
+    Identity-->>API: Verified participant
+    API-->>Agent: Updated menu and identity JSON
+```
+
+The browser does not push a result into the agent's chat. The agent reads the
+updated session through another A2A request. Ownership verification does not
+authorize spending, and private keys stay in the wallet or browser.
+
+## Sign and submit a prepared L2 transaction
+
+This is the optional operator-prepared signing workflow. The browser response
+acknowledges the signature; submission and confirmation run in a tracked job.
+
+```mermaid
+sequenceDiagram
+    participant Browser as Browser signing page
+    participant Signing as Signing HTTP routes and service
+    participant Model as Signing model and shared state
+    participant Client as HydraClient and confirmation observer
+    participant Node as Hydra node
+    participant Agent as Agent through A2A
+
+    Browser->>Signing: GET signing request using signer token
+    Signing->>Model: Validate token and read prepared transaction
+    Model-->>Signing: Transaction and signer details
+    Signing-->>Browser: Signing request JSON
+    Browser->>Browser: Review and sign locally
+    Browser->>Signing: POST transaction CBOR with witnesses
+    Signing->>Model: Validate payload and merge signatures atomically
+    Model-->>Signing: Waiting for signers or ready to submit
+    opt All required signatures present
+        Signing->>Signing: Register tracked submission job
+    end
+    Signing-->>Browser: HTTP 202, accepted true
+    Note over Signing,Client: Ready job runs independently of browser response timing
+    opt Submission job registered
+        Signing-)Client: Submit signed transaction and await outcome
+        Client->>Node: GET /head for submission preflight
+        Node-->>Client: Open Head and matching identifier
+        Client->>Node: Connect WebSocket observer
+        Node-)Client: Ready Greetings for expected Head
+        par HTTP submission
+            Client->>Node: POST /transaction exactly once
+            Node-->>Client: Submission HTTP response
+        and WebSocket observation
+            Node-)Client: Matching TxValid, TxInvalid or SnapshotConfirmed events
+        end
+        Client->>Client: Reconcile typed evidence and observation deadline
+        Client-->>Signing: SubmissionOutcome or pre-submission error
+        Signing->>Model: Store typed final outcome
+    end
+    Agent->>Signing: Read signing-status through A2A and Application
+    Signing->>Model: Read current phase and outcome
+    Model-->>Signing: Typed state
+    Signing-->>Agent: SigningStatus rendered as A2A JSON
+```
+
+HTTP and WebSocket evidence may arrive in either order; reconciliation can
+finish once it has sufficient evidence. Acceptance is distinct from snapshot
+confirmation. The result may remain pending or unknown, and the adapter does
+not automatically retry transaction submission. The A2A status request can
+also happen while signatures or submission are still pending.
+
+Prepared L1 signing uses the same signature collection, then posts to Hydra's
+`/cardano-transaction` endpoint. It reports submission to L1, not L1 confirmation;
+it does not use the L2 confirmation observer shown above.
+
+For shutdown behavior and source-file navigation, see the
+[architecture guide](architecture.md). Offer creation and trade settlement are
+not shown because those menu actions are not yet implemented.
