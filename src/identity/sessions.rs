@@ -21,6 +21,7 @@ pub(crate) enum UserAction {
     ConnectAddress,
     CheckAddressStatus,
     ViewFunds,
+    CreateOffer,
 }
 
 pub(crate) fn parse_user_action(input: &str) -> Option<UserAction> {
@@ -30,6 +31,7 @@ pub(crate) fn parse_user_action(input: &str) -> Option<UserAction> {
         "3" => Some(UserAction::ConnectAddress),
         "4" => Some(UserAction::CheckAddressStatus),
         "5" => Some(UserAction::ViewFunds),
+        "8" => Some(UserAction::CreateOffer),
         _ => None,
     }
 }

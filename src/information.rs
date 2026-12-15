@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::{HeadId, QueryError, Utxo, Value};
 use pallas_addresses::Address;
 use serde::{Deserialize, Serialize};
@@ -207,6 +209,32 @@ impl UtxoInformation {
         }
         Ok(Self { utxos })
     }
+
+    pub(crate) fn asset_balances(&self) -> Result<Vec<AssetAmount>, QueryError> {
+        let mut balances = BTreeMap::<(String, String), u128>::new();
+        for output in &self.utxos {
+            for asset in &output.assets {
+                let key = (asset.policy_id.clone(), asset.asset_name.clone());
+                let quantity: u128 = asset
+                    .quantity
+                    .parse()
+                    .map_err(|_| QueryError::InvalidResponse("invalid asset quantity".into()))?;
+                let q = balances.entry(key).or_default();
+                *q = q
+                    .checked_add(quantity)
+                    .ok_or_else(|| QueryError::InvalidResponse("asset quantity overflow".into()))?;
+            }
+        }
+        let mut result = Vec::new();
+        for ((policy_id, asset_name), quantity) in balances {
+            result.push(AssetAmount {
+                policy_id,
+                asset_name,
+                quantity: quantity.to_string(),
+            });
+        }
+        Ok(result)
+    }
 }
 
 /// The full parameter object, with every JSON number represented as a string.
@@ -292,5 +320,128 @@ fn exact_numbers(json: Json) -> Json {
                 .collect(),
         ),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(assets: &[(&str, &str, &str)]) -> OutputInformation {
+        OutputInformation {
+            tx_in: String::new(),
+            address: String::new(),
+            lovelace: "5000000".into(),
+            assets: assets
+                .iter()
+                .map(|(policy, name, quantity)| AssetAmount {
+                    policy_id: (*policy).into(),
+                    asset_name: (*name).into(),
+                    quantity: (*quantity).into(),
+                })
+                .collect(),
+            datum: Json::Null,
+            datum_hash: Json::Null,
+            inline_datum: Json::Null,
+            inline_datum_cbor: Json::Null,
+            inline_datum_hash: Json::Null,
+            reference_script: Json::Null,
+        }
+    }
+
+    #[test]
+    fn asset_balances_combine_outputs_and_preserve_distinct_identities() {
+        let first_policy = "11".repeat(28);
+        let second_policy = "22".repeat(28);
+        let holdings = UtxoInformation {
+            utxos: vec![
+                output(&[
+                    (&second_policy, "01", "7"),
+                    (&first_policy, "02", "3"),
+                    (&first_policy, "01", "10"),
+                ]),
+                output(&[(&first_policy, "01", "15")]),
+            ],
+        };
+
+        let balances = holdings.asset_balances().unwrap();
+        let actual: Vec<_> = balances
+            .iter()
+            .map(|asset| {
+                (
+                    asset.policy_id.as_str(),
+                    asset.asset_name.as_str(),
+                    asset.quantity.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (first_policy.as_str(), "01", "25"),
+                (first_policy.as_str(), "02", "3"),
+                (second_policy.as_str(), "01", "7"),
+            ]
+        );
+    }
+
+    #[test]
+    fn asset_balances_are_empty_for_no_outputs_or_ada_only() {
+        for utxos in [vec![], vec![output(&[])]] {
+            assert!(
+                UtxoInformation { utxos }
+                    .asset_balances()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn asset_balances_preserve_totals_larger_than_u64() {
+        let policy = "11".repeat(28);
+        let holdings = UtxoInformation {
+            utxos: vec![
+                output(&[(&policy, "", "18446744073709551615")]),
+                output(&[(&policy, "", "1")]),
+            ],
+        };
+
+        assert_eq!(
+            holdings.asset_balances().unwrap()[0].quantity,
+            "18446744073709551616"
+        );
+    }
+
+    #[test]
+    fn asset_balances_reject_invalid_quantities() {
+        let policy = "11".repeat(28);
+        for quantity in ["", "not-a-number", "-1", "1.5"] {
+            let holdings = UtxoInformation {
+                utxos: vec![output(&[(&policy, "01", quantity)])],
+            };
+
+            assert!(matches!(
+                holdings.asset_balances(),
+                Err(QueryError::InvalidResponse(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn asset_balances_reject_overflow() {
+        let policy = "11".repeat(28);
+        let maximum = u128::MAX.to_string();
+        let holdings = UtxoInformation {
+            utxos: vec![
+                output(&[(&policy, "01", &maximum)]),
+                output(&[(&policy, "01", "1")]),
+            ],
+        };
+
+        assert!(matches!(
+            holdings.asset_balances(),
+            Err(QueryError::InvalidResponse(_))
+        ));
     }
 }

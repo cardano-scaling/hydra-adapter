@@ -14,7 +14,7 @@ use a2a_server::{
 };
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 struct HydraAgent {
@@ -102,8 +102,10 @@ impl AgentExecutor for HydraAgent {
                             IdentityError::Invalid(message) => A2AError::invalid_params(message),
                             _ => A2AError::internal("Identity sessions are unavailable"),
                         })?;
-                    if input.as_deref().and_then(parse_user_action)
-                        == Some(UserAction::ViewHeadStatus)
+
+                    let user_action = input.as_deref().and_then(parse_user_action);
+
+                    if user_action == Some(UserAction::ViewHeadStatus)
                         && data.get("error").is_none()
                     {
                         data["head"] = match client.head().await {
@@ -117,14 +119,14 @@ impl AgentExecutor for HydraAgent {
                             }),
                         };
                     }
-                    if input.as_deref().and_then(parse_user_action)
-                        == Some(UserAction::BrowseOffers)
-                    {
+                    if user_action == Some(UserAction::BrowseOffers) {
                         data["offers"] = serde_json::to_value(offer_ids(&trades)?)
                             .map_err(|error| A2AError::internal(error.to_string()))?;
                     }
-                    if input.as_deref().and_then(parse_user_action) == Some(UserAction::ViewFunds)
-                        && data.get("error").is_none()
+                    if matches!(
+                        user_action,
+                        Some(UserAction::ViewFunds | UserAction::CreateOffer)
+                    ) && data.get("error").is_none()
                     {
                         let credential = session_token.as_deref().ok_or_else(|| {
                             A2AError::invalid_params("A verified session is required")
@@ -137,7 +139,40 @@ impl AgentExecutor for HydraAgent {
                                 }
                                 _ => A2AError::internal("Identity sessions are unavailable"),
                             })?;
-                        data["funds"] = funds(&client, &address).await;
+                        if user_action == Some(UserAction::ViewFunds) {
+                            let l2 = match funds(&client, &address).await {
+                                Ok((head, outputs)) => json!({
+                                    "status": "available",
+                                    "headId": head.head_id,
+                                    "utxos": outputs.utxos,
+                                }),
+                                Err(error) => json!({
+                                    "status": "unavailable",
+                                    "code": error.code(),
+                                    "message": error.to_string(),
+                                }),
+                            };
+                            data["funds"] = json!({
+                                "address": address,
+                                "l1": {
+                                    "status": "notConfigured",
+                                    "message": "L1 queries not configured",
+                                },
+                                "l2": l2,
+                            });
+                        } else {
+                            data["offer_assets"] = match offer_assets(&client, &address).await {
+                                Ok(assets) => json!({
+                                    "status": "available",
+                                    "assets": assets,
+                                }),
+                                Err(error) => json!({
+                                    "status": "unavailable",
+                                    "code": error.code(),
+                                    "message": error.to_string(),
+                                }),
+                            };
+                        }
                     }
                     let mut reply =
                         a2a::Message::new(a2a::Role::Agent, vec![a2a::Part::data(data)]);
@@ -155,28 +190,25 @@ impl AgentExecutor for HydraAgent {
     }
 }
 
-async fn funds(client: &HydraClient, address: &str) -> Value {
-    let l2 = async {
-        let head = client.head().await?;
-        if head.state != HeadStateKind::Open {
-            return Err(crate::QueryError::HeadNotOpen(format!("{:?}", head.state)));
-        }
-        let filter = UtxoFilter::new(Some(address), None)?;
-        let outputs = client.utxos(&filter).await?;
-        Ok(json!({"status":"available","headId":head.head_id,"utxos":outputs.utxos}))
+async fn funds(
+    client: &HydraClient,
+    address: &str,
+) -> Result<(crate::HeadInformation, crate::UtxoInformation), crate::QueryError> {
+    let head = client.head().await?;
+    if head.state != HeadStateKind::Open {
+        return Err(crate::QueryError::HeadNotOpen(format!("{:?}", head.state)));
     }
-    .await;
-    let l2 = match l2 {
-        Ok(value) => value,
-        Err(error) => {
-            json!({"status":"unavailable","code":error.code(),"message":error.to_string()})
-        }
-    };
-    json!({
-        "address":address,
-        "l1":{"status":"notConfigured","message":"L1 queries not configured"},
-        "l2":l2,
-    })
+    let filter = UtxoFilter::new(Some(address), None)?;
+    let utxo = client.utxos(&filter).await?;
+    Ok((head, utxo))
+}
+
+async fn offer_assets(
+    client: &HydraClient,
+    address: &str,
+) -> Result<Vec<crate::AssetAmount>, crate::QueryError> {
+    let (_, outputs) = funds(client, address).await?;
+    outputs.asset_balances()
 }
 
 fn head_skill() -> AgentSkill {
