@@ -20,6 +20,7 @@ the complete two-party trading workflow is still under development. See the
 - [x] Sign operator-prepared transactions and check submission outcomes.
 - [x] Hydra agent skill.
 - [ ] L1 funds and deposits.
+- [ ] Withdraw ADA and tokens to L1 (decommit).
 - [ ] Offers and buyer/seller trade actions.
 - [ ] Swap building and signing by both participants.
 - [ ] Trade outcomes for both agents and A2A streaming updates.

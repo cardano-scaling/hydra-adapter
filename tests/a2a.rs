@@ -275,11 +275,15 @@ async fn browsing_offers_keeps_the_action_menu_and_context() {
     let (status, initial) = send(&app, &body).await;
     assert_eq!(status, 200, "{initial}");
     let menu = &initial["message"]["parts"][0]["data"];
-    assert_eq!(menu["options"].as_array().unwrap().len(), 10);
+    assert_eq!(menu["options"].as_array().unwrap().len(), 11);
     assert_eq!(menu["options"][0]["number"].as_f64(), Some(1.0));
     assert_eq!(menu["options"][0]["description"], "View Head status");
     assert_eq!(menu["options"][0]["label"], "[1] View Head status");
     assert_eq!(menu["options"][1]["label"], "[2] Browse trade offers");
+    assert_eq!(menu["options"][5]["label"], "[6] Deposit from L1");
+    assert_eq!(menu["options"][6]["label"], "[7] Withdraw to L1 (decommit)");
+    assert_eq!(menu["options"][6]["available"], false);
+    assert!(menu["options"][6]["todo"].is_string());
 
     for input in ["2", " 2\n"] {
         body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
@@ -305,7 +309,7 @@ async fn invalid_menu_input_returns_the_same_choices_without_executing_an_action
     let menu = &initial["message"]["parts"][0]["data"];
 
     for input in [
-        "", " ", "5", "6", "7", "8", "9", "10", "01", "1 please", "buy",
+        "", " ", "5", "6", "7", "8", "9", "10", "11", "01", "1 please", "buy",
     ] {
         body["message"]["parts"][0]["data"] = json!({"operation":"menu","input":input});
         let (status, reply) = send(&app, &body).await;
@@ -789,10 +793,11 @@ async fn funds_are_fresh_and_scoped_to_the_verified_address() {
             "[4] Check address status",
             "[5] View my funds",
             "[6] Deposit from L1",
-            "[7] Create an offer",
-            "[8] Accept an offer",
-            "[9] View my trades",
-            "[10] Cancel a trade",
+            "[7] Withdraw to L1 (decommit)",
+            "[8] Create an offer",
+            "[9] Accept an offer",
+            "[10] View my trades",
+            "[11] Cancel a trade",
         ]
     );
     assert!(
@@ -816,7 +821,7 @@ async fn funds_are_fresh_and_scoped_to_the_verified_address() {
     );
     assert_eq!(mock.calls(), 4);
 
-    for input in ["6", "7", "8", "9", "10"] {
+    for input in ["6", "7", "8", "9", "10", "11"] {
         let mut blocked = message.clone();
         blocked["message"]["parts"][0]["data"]["input"] = json!(input);
         let (_, response) = send(&app, &blocked).await;

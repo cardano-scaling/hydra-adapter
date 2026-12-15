@@ -167,10 +167,19 @@ impl IdentitySessions {
         options.push(funds);
         for (number, description, todo) in [
             (6, "Deposit from L1", "Find L1 funds and prepare a deposit"),
-            (7, "Create an offer", "Choose assets and set trade terms"),
-            (8, "Accept an offer", "Join a trade and review its terms"),
-            (9, "View my trades", "Show your trades and signing progress"),
-            (10, "Cancel a trade", "Cancel an eligible trade"),
+            (
+                7,
+                "Withdraw to L1 (decommit)",
+                "Withdraw ADA or tokens with Head participant approval",
+            ),
+            (8, "Create an offer", "Choose assets and set trade terms"),
+            (9, "Accept an offer", "Join a trade and review its terms"),
+            (
+                10,
+                "View my trades",
+                "Show your trades and signing progress",
+            ),
+            (11, "Cancel a trade", "Cancel an eligible trade"),
         ] {
             let mut option = menu_option(number, description, false);
             option["todo"] = json!(todo);

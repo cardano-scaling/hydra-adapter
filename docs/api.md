@@ -95,10 +95,11 @@ The response's `message.parts[0].data` contains:
     {"number": 4, "label": "[4] Check address status", "description": "Check address status", "available": true},
     {"number": 5, "label": "[5] View my funds", "description": "View my funds", "available": false, "reason": "Verify an address first"},
     {"number": 6, "label": "[6] Deposit from L1", "description": "Deposit from L1", "available": false, "todo": "Find L1 funds and prepare a deposit"},
-    {"number": 7, "label": "[7] Create an offer", "description": "Create an offer", "available": false, "todo": "Choose assets and set trade terms"},
-    {"number": 8, "label": "[8] Accept an offer", "description": "Accept an offer", "available": false, "todo": "Join a trade and review its terms"},
-    {"number": 9, "label": "[9] View my trades", "description": "View my trades", "available": false, "todo": "Show your trades and signing progress"},
-    {"number": 10, "label": "[10] Cancel a trade", "description": "Cancel a trade", "available": false, "todo": "Cancel an eligible trade"}
+    {"number": 7, "label": "[7] Withdraw to L1 (decommit)", "description": "Withdraw to L1 (decommit)", "available": false, "todo": "Withdraw ADA or tokens with Head participant approval"},
+    {"number": 8, "label": "[8] Create an offer", "description": "Create an offer", "available": false, "todo": "Choose assets and set trade terms"},
+    {"number": 9, "label": "[9] Accept an offer", "description": "Accept an offer", "available": false, "todo": "Join a trade and review its terms"},
+    {"number": 10, "label": "[10] View my trades", "description": "View my trades", "available": false, "todo": "Show your trades and signing progress"},
+    {"number": 11, "label": "[11] Cancel a trade", "description": "Cancel a trade", "available": false, "todo": "Cancel an eligible trade"}
   ],
   "sessionToken": "opaque-private-session-token",
   "identity": {"status": "notConnected"}
@@ -147,7 +148,11 @@ are malformed requests and produce A2A errors instead.
 The server starts with an empty store and cannot yet publish offers through A2A,
 so browsing currently returns `"offers":[]`. Deposited Head assets do not
 automatically become offers. This menu does not yet create, accept or cancel
-trades or handle deposits.
+trades or handle deposits or withdrawals. Choice 7 is the planned withdrawal
+action for returning ADA or tokens to Cardano L1 without closing the Head.
+The asset owner signs the withdrawal; completion requires approval from all
+Head participants. The owner does not need to be a Head participant, but cannot
+force an independent exit. Choice 7 remains disabled until this flow is implemented.
 
 Selecting `"3"` returns a `verificationUrl` and `verificationExpiresAt` (Unix
 seconds). Give the link to the user, who enters an address and proves control in

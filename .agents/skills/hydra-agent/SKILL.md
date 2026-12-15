@@ -4,7 +4,7 @@ description: >-
   Use a running Hydra adapter through its A2A API to show the numbered menu,
   connect and verify a user's Cardano address, view its L2 funds, read Head state,
   and check an operator-prepared transaction's signing status. Use for interacting with the
-  service, not developing or deploying it. Deposits and trading are not yet
+  service, not developing or deploying it. Deposits, withdrawals and trading are not yet
   available through the agent workflow.
 ---
 
