@@ -66,11 +66,10 @@ flowchart TD
     App --> Signing["signing/service.rs: signing execution"]
     Web --> Signing
     Signing --> Model["signing/model.rs: signing rules"]
-    Model --> Transaction["SigningTransaction: Cardano witness operations"]
+    Model --> Transaction["cardano/transaction.rs: Cardano witness operations"]
     App --> Hydra["client.rs: Hydra I/O"]
     Signing --> Hydra
-    Hydra --> Ledger["ledger::Ledger: typed ledger operations"]
-    Ledger --> Cardano["cardano: decoding, IDs and submission encoding"]
+    Hydra --> Cardano["cardano: decoding, IDs and submission encoding"]
     Hydra --> Confirm["confirmation.rs: observation
 submission/reconciliation.rs: outcome rules"]
     Hydra -->|HTTP| Node["Hydra node"]
@@ -116,59 +115,48 @@ Opaque Hydra metadata can remain JSON; validated asset identities and balance
 arithmetic use bytes and integers internally. Public amounts remain decimal
 strings, and asset names remain exact hex strings.
 
-## Ledger boundary
+## Cardano boundary
 
-The crate contains a dedicated [`cardano`](../src/cardano/mod.rs) module.
-[`Ledger`](../src/ledger.rs) defines the operations used by
-`LedgerClient<L>`: full snapshot decoding, output filtering/presentation,
-protocol parameters, transaction identity and submission encoding. The client
-owns HTTP policy, Head checks and submission/confirmation coordination.
-The ledger implementation performs no network I/O and does not evaluate
-transactions; Hydra remains responsible for ledger validation.
+The adapter uses concrete Cardano types. [`cardano`](../src/cardano/mod.rs)
+contains output codecs, transaction/input IDs, asset identities, protocol
+parameters, addresses, ownership proofs and transaction witness operations.
+`HydraClient` owns HTTP policy, Head checks and submission/confirmation
+coordination; it calls these Cardano functions directly.
 
 ```mermaid
 flowchart TD
-    Service["Current application, identity and signing services"] --> Default["HydraClient = LedgerClient&lt;Cardano&gt;"]
-    Default --> Core["Shared Hydra transport and confirmation"]
-    Core --> Interface["Ledger: associated transaction, ID, UTxO and query types"]
-    Cardano["cardano::Cardano"] -.->|implements| Interface
-    Core --> Node["Hydra node API"]
-    Signing["Shared SigningState"] --> SigningInterface["SigningTransaction operations"]
-    Witnesses["cardano::transaction"] -.->|implements| SigningInterface
-    Cardano --> Codecs["Conway outputs, protocol parameters and transaction envelope"]
-    Identity["Identity sessions: challenge lifecycle and consumption"] --> Proof["cardano: addresses and ownership proofs"]
-    Balances["Shared checked balance aggregation"] --> Keys["Generic ordered asset identities"]
+    App["Application and signing services"] --> Client["HydraClient: HTTP and Head checks"]
+    Client --> Decode["cardano/information.rs and utxo.rs: output decoding"]
+    Client --> Submission["cardano/submission.rs: transaction ID and wire envelope"]
+    Client --> Confirm["confirmation.rs and reconciliation.rs: submission evidence"]
+    Client --> Node["Hydra node"]
+    Confirm --> Node
+    Signing["signing/model.rs: signer eligibility and lifecycle"] --> Transaction["cardano/transaction.rs: verified witnesses and exact bytes"]
+    Identity["Identity sessions: challenge lifecycle and consumption"] --> Proof["cardano/address.rs and proof.rs: ownership verification"]
+    Inventory["OfferInventory: owner, Head and available assets"] --> Balances["assets.rs: checked Cardano asset aggregation"]
 ```
 
-`HydraClient` and the existing root exports remain Cardano compatibility APIs.
-Other library users can implement `Ledger` and instantiate `LedgerClient<L>`.
-Its `submit` and `submit_and_wait` methods take that ledger's typed transaction;
-the existing Cardano `submit_transaction` methods decode their `cborHex`
-request before any I/O. Outcomes and confirmation events carry the selected
-ledger's transaction ID. Cardano submissions retain the exact supplied bytes.
+Cardano's `Utxo` is `BTreeMap<TxIn, TxOut>`. Output decoding validates the entire
+UTxO response before applying filters. The existing API presentation retains
+supplemental metadata from that response. There is no additional `Snapshot`
+wrapper: Hydra protocol snapshots are a different concept. The node's existing
+`/snapshot/utxo` endpoint and confirmation-event names remain unchanged.
 
-`cardano` owns concrete asset identities, network selection, addresses, ownership
-proof verification, UTxO codecs, transaction hashing and witness handling.
-`assets.rs` owns checked aggregation over any ordered asset identity.
-`SigningState<T>` owns signer eligibility, lifecycle and atomic state changes;
-`SigningTransaction` provides signature verification, payload comparison and
-witness combination. Its associated transaction-ID type also determines the
-stored submission outcome through `Finished`. A failed merge/encoding never
-replaces accepted state.
+`signing/model.rs` owns signer eligibility, lifecycle and atomic state changes.
+`cardano/transaction.rs` verifies cryptographic signatures, compares exact
+payload bytes and encodes witnesses. A failed merge/encoding never replaces
+accepted state. Submission outcomes and confirmation events use Cardano's
+concrete transaction ID.
 
-This is an implementation boundary inside one Cargo package, not a separate
-crate or a runtime plugin system. The current executable, browser wallet flow,
-identity views, offer asset labels and prepared-signing configuration still
-select Cardano. A second production ledger needs its wallet integration and
-service composition. The shared client also assumes the current Hydra endpoint,
-event and 28-byte Head ID contracts; a different Hydra API requires adapting
-those contracts. L1 submission remains a Cardano-specific convenience path.
-There is no bridge or cross-chain asset transfer.
+`assets.rs` aggregates quantities by Cardano `AssetId`, with checked arithmetic.
+`OfferInventory`, the numbered asset-menu builder and their tests are retained.
+Their query/application/session integration is still unfinished. The existing
+`Menu<Action>` abstraction serves multiple menus and remains in place.
 
-Tests use a non-Cardano implementation with vector outputs, string transaction
-IDs and a different submission envelope. They exercise production HTTP and
-WebSocket paths, Head checks and the shared signing state machine. This checks
-the boundary without claiming another blockchain is supported in production.
+This separation is inside one Cargo package. There is no generic ledger trait,
+generic node client or runtime plugin system. Future support for Hydra on other
+blockchains remains a requirement; its interface design is deferred. The
+current executable and wallet flows support Cardano only.
 
 ## Follow a request
 
@@ -220,7 +208,7 @@ a transition. Do not turn a non-atomic Head/UTxO query into a balance reservatio
 Rule tests live beside conversation, asset, signing-model and reconciliation
 logic. Session/signing tests also cover expiry, concurrency and job draining.
 HTTP contract and mock-node tests live in `tests/a2a.rs`, `tests/http.rs`,
-`tests/signing.rs`, `tests/submission.rs`, `tests/utxo.rs` and `tests/ledger.rs`. Browser tests cover
+`tests/signing.rs`, `tests/submission.rs` and `tests/utxo.rs`. Browser tests cover
 wallet/key-file flows; JavaScript unit tests cover signing primitives and HTTP
 transport. Keep existing behavioral assertions when moving code between modules.
 

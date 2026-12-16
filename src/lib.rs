@@ -14,7 +14,6 @@ mod agent_api;
 pub mod cardano;
 mod confirmation;
 mod identity;
-pub mod ledger;
 mod offer;
 mod trade_store;
 mod types;
@@ -25,7 +24,7 @@ pub use cardano::{
     AssetAmount, OutputInformation, ProtocolParameters, TxId, TxIn, TxInParseError, UtxoFilter,
     UtxoInformation,
 };
-pub use client::{HttpOptions, HydraClient, LedgerClient};
+pub use client::{HttpOptions, HydraClient};
 pub use error::QueryError;
 pub use information::{HeadInformation, HeadStateKind};
 pub use trade_store::TradeStore;

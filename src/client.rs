@@ -1,7 +1,6 @@
 use crate::{
-    HeadId, HeadInformation, HydraConfig, QueryError,
-    cardano::{Cardano, SubmissionTransaction},
-    ledger::Ledger,
+    HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, UtxoFilter,
+    UtxoInformation,
     submission::{
         L1SubmissionOutcome,
         reconciliation::{SubmissionEvidence, SubmissionProgress},
@@ -28,26 +27,13 @@ impl Default for HttpOptions {
 }
 
 /// Queries and submission to one Hydra node. Clones share the HTTP pool.
-pub struct LedgerClient<L: Ledger> {
+#[derive(Clone)]
+pub struct HydraClient {
     base_url: Url,
     http: reqwest::Client,
     options: HttpOptions,
-    ledger: std::marker::PhantomData<fn() -> L>,
 }
-pub type HydraClient = LedgerClient<Cardano>;
-
-impl<L: Ledger> Clone for LedgerClient<L> {
-    fn clone(&self) -> Self {
-        Self {
-            base_url: self.base_url.clone(),
-            http: self.http.clone(),
-            options: self.options.clone(),
-            ledger: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<L: Ledger> LedgerClient<L> {
+impl HydraClient {
     pub fn new(config: HydraConfig) -> Result<Self, QueryError> {
         Self::with_options(config, HttpOptions::default())
     }
@@ -86,7 +72,6 @@ impl<L: Ledger> LedgerClient<L> {
             base_url: url,
             http,
             options,
-            ledger: std::marker::PhantomData,
         })
     }
 
@@ -152,33 +137,30 @@ impl<L: Ledger> LedgerClient<L> {
     }
 
     /// An expected-Head preflight is a separate observation, not an atomic binding.
-    pub async fn utxos(&self, filter: &L::UtxoFilter) -> Result<L::UtxoInformation, QueryError> {
+    pub async fn utxos(&self, filter: &UtxoFilter) -> Result<UtxoInformation, QueryError> {
         self.check_expected_head().await?;
-        let snapshot = L::decode_utxo(self.get("snapshot/utxo").await?)?;
-        L::utxo_information(snapshot, filter)
+        UtxoInformation::decode(self.get("snapshot/utxo").await?, filter)
     }
 
-    pub async fn protocol_parameters(&self) -> Result<L::ProtocolParameters, QueryError> {
+    pub async fn protocol_parameters(&self) -> Result<ProtocolParameters, QueryError> {
         self.check_expected_head().await?;
-        L::protocol_parameters(self.get("protocol-parameters").await?)
+        ProtocolParameters::decode(self.get("protocol-parameters").await?)
     }
     /// Submit once after a non-atomic Head preflight. Unknown outcomes must not be
     /// interpreted as rejection or automatically retried.
-    pub async fn submit(
+    pub async fn submit_transaction(
         &self,
-        head_id: HeadId,
-        transaction: &L::Transaction,
-    ) -> Result<crate::SubmissionOutcome<L::TransactionId>, QueryError> {
-        let tx_id = self.submission_preflight(head_id, transaction).await?;
-        self.post_transaction(head_id, transaction, tx_id).await
+        request: &crate::SubmissionRequest,
+    ) -> Result<crate::SubmissionOutcome, QueryError> {
+        let tx_id = self.submission_preflight(request).await?;
+        self.post_transaction(request, tx_id).await
     }
 
     async fn post_transaction(
         &self,
-        head_id: HeadId,
-        transaction: &L::Transaction,
-        tx_id: L::TransactionId,
-    ) -> Result<crate::SubmissionOutcome<L::TransactionId>, QueryError> {
+        request: &crate::SubmissionRequest,
+        tx_id: crate::TxId,
+    ) -> Result<crate::SubmissionOutcome, QueryError> {
         use crate::{SubmissionOutcome, SubmissionUncertainty};
 
         let url = self
@@ -189,14 +171,14 @@ impl<L: Ledger> LedgerClient<L> {
             .http
             .post(url)
             .header("Accept", "application/json")
-            .json(&L::transaction_payload(transaction))
+            .json(&crate::cardano::submission::envelope(&request.cbor_hex))
             .send()
             .await;
         let response = match response {
             Ok(response) => response,
             Err(error) => {
                 return Ok(SubmissionOutcome::Unknown {
-                    head_id,
+                    head_id: request.head_id,
                     tx_id,
                     reason: if error.is_timeout() {
                         SubmissionUncertainty::Timeout
@@ -209,9 +191,14 @@ impl<L: Ledger> LedgerClient<L> {
         };
         let status = response.status().as_u16();
         match self.response_json(response).await {
-            Ok(json) => Ok(SubmissionOutcome::decode(status, json, head_id, tx_id)),
+            Ok(json) => Ok(SubmissionOutcome::decode(
+                status,
+                json,
+                request.head_id,
+                tx_id,
+            )),
             Err(error) => Ok(SubmissionOutcome::Unknown {
-                head_id,
+                head_id: request.head_id,
                 tx_id,
                 upstream_status: Some(status),
                 reason: match error {
@@ -226,14 +213,13 @@ impl<L: Ledger> LedgerClient<L> {
 
     async fn submission_preflight(
         &self,
-        head_id: HeadId,
-        transaction: &L::Transaction,
-    ) -> Result<L::TransactionId, QueryError> {
-        let tx_id = L::transaction_id(transaction);
+        request: &crate::SubmissionRequest,
+    ) -> Result<crate::TxId, QueryError> {
+        let tx_id = request.transaction_id()?;
         let head = self.head().await?;
-        if head.head_id != Some(head_id) {
+        if head.head_id != Some(request.head_id) {
             return Err(QueryError::HeadMismatch {
-                expected: head_id.to_string(),
+                expected: request.head_id.to_string(),
                 actual: head.head_id.map(|id| id.to_string()),
             });
         }
@@ -245,85 +231,6 @@ impl<L: Ledger> LedgerClient<L> {
         Ok(tx_id)
     }
 
-    /// Submit once and observe confirmation after establishing a ready WebSocket.
-    /// Pending `wait_timed_out` refers to the observer deadline for this method.
-    /// If observation stops first, the in-flight HTTP request retains its own timeout.
-    pub async fn submit_and_wait(
-        &self,
-        head_id: HeadId,
-        transaction: &L::Transaction,
-        confirmation_timeout: Duration,
-    ) -> Result<crate::SubmissionOutcome<L::TransactionId>, QueryError> {
-        use crate::confirmation::ConfirmationObserver;
-        use tokio::time::Instant;
-
-        if confirmation_timeout.is_zero() {
-            return Err(QueryError::Configuration(
-                "confirmation timeout must be positive".into(),
-            ));
-        }
-
-        let tx_id = self.submission_preflight(head_id, transaction).await?;
-        let mut observer = ConfirmationObserver::<L::TransactionId>::connect_ready(
-            &self.base_url,
-            head_id,
-            self.options.timeout,
-            self.options.max_response_bytes,
-        )
-        .await?;
-        let deadline = Instant::now()
-            .checked_add(confirmation_timeout)
-            .ok_or_else(|| QueryError::Configuration("confirmation timeout is too large".into()))?;
-        let submission = self.post_transaction(head_id, transaction, tx_id.clone());
-
-        tokio::pin!(submission);
-
-        let mut progress = SubmissionProgress::new(head_id, tx_id.clone());
-        loop {
-            let evidence = tokio::select! {
-                result = &mut submission, if progress.awaiting_http() => {
-                    SubmissionEvidence::Http(result?)
-                }
-                update = observer.next_update(head_id, &tx_id, deadline), if progress.observing() => {
-                    match update {
-                        Ok(update) => SubmissionEvidence::Observed(update),
-                        Err(error) => SubmissionEvidence::ObservationEnded {
-                            timed_out: matches!(error, QueryError::Timeout),
-                        },
-                    }
-                }
-            };
-            if let Some(outcome) = progress.apply(evidence) {
-                return Ok(outcome);
-            }
-        }
-    }
-}
-
-impl LedgerClient<Cardano> {
-    /// Cardano compatibility entry point. Decoding precedes any network request.
-    pub async fn submit_transaction(
-        &self,
-        request: &crate::SubmissionRequest,
-    ) -> Result<crate::SubmissionOutcome, QueryError> {
-        let transaction = SubmissionTransaction::from_hex(&request.cbor_hex)?;
-        self.submit(request.head_id, &transaction).await
-    }
-
-    pub async fn submit_transaction_and_wait(
-        &self,
-        request: &crate::SubmissionRequest,
-        confirmation_timeout: Duration,
-    ) -> Result<crate::SubmissionOutcome, QueryError> {
-        if confirmation_timeout.is_zero() {
-            return Err(QueryError::Configuration(
-                "confirmation timeout must be positive".into(),
-            ));
-        }
-        let transaction = SubmissionTransaction::from_hex(&request.cbor_hex)?;
-        self.submit_and_wait(request.head_id, &transaction, confirmation_timeout)
-            .await
-    }
     /// Only the bound signing workflow calls this. A transport failure may follow delivery.
     pub(crate) async fn submit_signed_l1(&self, cbor: &str) -> L1SubmissionOutcome {
         if let Err(error) = self.check_expected_head().await {
@@ -363,6 +270,59 @@ impl LedgerClient<Cardano> {
                         upstream_status: Some(status),
                     },
                 }
+            }
+        }
+    }
+
+    /// Submit once and observe confirmation after establishing a ready WebSocket.
+    /// Pending `wait_timed_out` refers to the observer deadline for this method.
+    /// If observation stops first, the in-flight HTTP request retains its own timeout.
+    pub async fn submit_transaction_and_wait(
+        &self,
+        request: &crate::SubmissionRequest,
+        confirmation_timeout: Duration,
+    ) -> Result<crate::SubmissionOutcome, QueryError> {
+        use crate::confirmation::ConfirmationObserver;
+        use tokio::time::Instant;
+
+        if confirmation_timeout.is_zero() {
+            return Err(QueryError::Configuration(
+                "confirmation timeout must be positive".into(),
+            ));
+        }
+
+        let tx_id = self.submission_preflight(request).await?;
+        let mut observer = ConfirmationObserver::connect_ready(
+            &self.base_url,
+            request.head_id,
+            self.options.timeout,
+            self.options.max_response_bytes,
+        )
+        .await?;
+        let deadline = Instant::now()
+            .checked_add(confirmation_timeout)
+            .ok_or_else(|| QueryError::Configuration("confirmation timeout is too large".into()))?;
+        let submission = self.post_transaction(request, tx_id);
+
+        tokio::pin!(submission);
+
+        let mut progress = SubmissionProgress::new(request.head_id, tx_id);
+        loop {
+            let evidence = tokio::select! {
+                result = &mut submission, if progress.awaiting_http() => {
+                    SubmissionEvidence::Http(result?)
+                }
+                update = observer.next_update(request.head_id, tx_id, deadline), if progress.observing() => {
+                    match update {
+                        Ok(update) => SubmissionEvidence::Observed(update),
+                        Err(error) => SubmissionEvidence::ObservationEnded {
+                            timed_out: matches!(error, QueryError::Timeout),
+                        },
+                    }
+                }
+            };
+            if let Some(outcome) = progress.apply(evidence) {
+                return Ok(outcome);
             }
         }
     }

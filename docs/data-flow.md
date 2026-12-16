@@ -7,7 +7,7 @@ Unlike the [architecture graph](architecture.md), return paths are explicit.
 
 ## Read funds
 
-The session supplies the verified address. The client fetches the Head snapshot
+The session supplies the verified address. The client fetches the Head's UTxO response
 and filters its outputs locally before returning typed data to the application.
 The session builds a typed menu and resolves input against its available
 choices; the response presenter renders that same menu definition.
@@ -39,8 +39,8 @@ sequenceDiagram
         Node-->>Client: Head identifier for preflight check
     end
     Client->>Node: GET /snapshot/utxo
-    Node-->>Client: Snapshot UTxO JSON
-    Client->>Ledger: Decode complete snapshot, then filter by address
+    Node-->>Client: UTxO response JSON
+    Client->>Ledger: Decode complete UTxO response, then filter by address
     Ledger-->>Client: Typed UtxoInformation
     Client-->>App: Typed UtxoInformation
     App-->>API: MenuReply containing FundsReply
@@ -49,7 +49,7 @@ sequenceDiagram
 
 This shows the successful path. An unavailable action starts no funds query;
 an upstream failure is rendered as an error, never an empty balance. Head and
-snapshot queries are separate observations, not an atomic balance reservation.
+UTxO queries are separate observations, not an atomic balance reservation.
 L1 funds currently report `notConfigured`.
 
 ## Verify ownership of an address
@@ -130,7 +130,7 @@ sequenceDiagram
     opt Submission job registered
         Signing-)Client: Submit signed transaction and await outcome
         Client->>Ledger: Decode submission bytes and obtain transaction ID
-        Ledger-->>Client: Typed transaction and ID
+        Ledger-->>Client: Transaction ID from validated CBOR
         Client->>Node: GET /head for submission preflight
         Node-->>Client: Open Head and matching identifier
         Client->>Node: Connect WebSocket observer

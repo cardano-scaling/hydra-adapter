@@ -453,6 +453,50 @@ fn rejected_signature_preserves_previously_merged_witnesses() {
     assert!(session.view(&second).is_ok());
 }
 
+#[test]
+fn submission_outcome_finishes_only_a_submitting_session() {
+    use super::model::{Outcome, Phase};
+
+    let session = session("cborHex", &[0, 1]);
+    let first = token(&session, 0);
+    let second = token(&session, 1);
+    let mut state = session.state.lock().unwrap();
+    let now = Instant::now();
+    let head_id = "ab".repeat(28).try_into().unwrap();
+    state.target = SigningTarget::L2 { head_id };
+    let outcome = crate::SubmissionOutcome::Confirmed {
+        head_id,
+        tx_id: state.transaction.id().as_str().try_into().unwrap(),
+        snapshot_number: "42".into(),
+    };
+
+    state.finish(Outcome::L2(outcome.clone()));
+    assert_eq!(state.phase, Phase::AwaitingSignatures);
+    assert!(state.outcome.is_none());
+
+    assert!(
+        state
+            .accept(&first, fixture()["signedA"].as_str().unwrap(), now)
+            .unwrap()
+            .is_none()
+    );
+    let (_, target) = state
+        .accept(&second, fixture()["signedB"].as_str().unwrap(), now)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(target, SigningTarget::L2 { head_id: actual } if actual == head_id));
+    assert_eq!(state.phase, Phase::Submitting);
+
+    state.finish(Outcome::L2(outcome.clone()));
+    assert_eq!(state.phase, Phase::Finished);
+    state.finish(Outcome::Interrupted);
+    assert_eq!(state.phase, Phase::Finished);
+    match &state.outcome {
+        Some(Outcome::L2(actual)) => assert_eq!(actual, &outcome),
+        _ => panic!("expected the original submission outcome"),
+    }
+}
+
 #[tokio::test]
 async fn shutdown_before_signing_closes_submission_registration() {
     let session = session("cborHex", &[0]);

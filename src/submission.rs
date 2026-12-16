@@ -1,5 +1,5 @@
 //! Submission wire validation and explicit outcomes, including uncertain delivery.
-use crate::{HeadId, TxId};
+use crate::{HeadId, QueryError, TxId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,6 +12,12 @@ pub struct SubmissionRequest {
     pub head_id: HeadId,
     pub cbor_hex: String,
 }
+impl SubmissionRequest {
+    pub(crate) fn transaction_id(&self) -> Result<TxId, QueryError> {
+        crate::cardano::submission::transaction_id(&self.cbor_hex)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SubmissionUncertainty {
@@ -28,36 +34,36 @@ pub enum SubmissionUncertainty {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum SubmissionOutcome<Id = TxId> {
+pub enum SubmissionOutcome {
     Confirmed {
         head_id: HeadId,
-        tx_id: Id,
+        tx_id: TxId,
         snapshot_number: String,
     },
     Pending {
         head_id: HeadId,
-        tx_id: Id,
+        tx_id: TxId,
         wait_timed_out: bool,
     },
     Invalid {
         head_id: HeadId,
-        tx_id: Id,
+        tx_id: TxId,
         validation_error: String,
     },
     Rejected {
         head_id: HeadId,
-        tx_id: Id,
+        tx_id: TxId,
         reason: String,
     },
     Unknown {
         head_id: HeadId,
-        tx_id: Id,
+        tx_id: TxId,
         reason: SubmissionUncertainty,
         upstream_status: Option<u16>,
     },
 }
-impl<Id> SubmissionOutcome<Id> {
-    pub(crate) fn decode(status: u16, json: Value, head_id: HeadId, tx_id: Id) -> Self {
+impl SubmissionOutcome {
+    pub(crate) fn decode(status: u16, json: Value, head_id: HeadId, tx_id: TxId) -> Self {
         match (status, json.get("tag").and_then(Value::as_str)) {
             (200, Some("SubmitTxConfirmed")) => {
                 if let Some(number) = json.get("snapshotNumber").and_then(Value::as_u64) {

@@ -3,22 +3,22 @@
 
 use crate::{HeadId, SubmissionOutcome, TxId, confirmation::TransactionUpdate};
 
-pub(crate) enum SubmissionEvidence<Id = TxId> {
-    Http(SubmissionOutcome<Id>),
+pub(crate) enum SubmissionEvidence {
+    Http(SubmissionOutcome),
     Observed(TransactionUpdate),
     ObservationEnded { timed_out: bool },
 }
 
-pub(crate) struct SubmissionProgress<Id = TxId> {
+pub(crate) struct SubmissionProgress {
     head_id: HeadId,
-    tx_id: Id,
+    tx_id: TxId,
     accepted: bool,
-    http_outcome: Option<SubmissionOutcome<Id>>,
+    http_outcome: Option<SubmissionOutcome>,
     observation_ended: Option<bool>,
 }
 
-impl<Id: Clone> SubmissionProgress<Id> {
-    pub(crate) fn new(head_id: HeadId, tx_id: Id) -> Self {
+impl SubmissionProgress {
+    pub(crate) fn new(head_id: HeadId, tx_id: TxId) -> Self {
         Self {
             head_id,
             tx_id,
@@ -36,10 +36,7 @@ impl<Id: Clone> SubmissionProgress<Id> {
         self.observation_ended.is_none()
     }
 
-    pub(crate) fn apply(
-        &mut self,
-        evidence: SubmissionEvidence<Id>,
-    ) -> Option<SubmissionOutcome<Id>> {
+    pub(crate) fn apply(&mut self, evidence: SubmissionEvidence) -> Option<SubmissionOutcome> {
         match evidence {
             SubmissionEvidence::Http(outcome) => match outcome {
                 SubmissionOutcome::Confirmed { .. }
@@ -56,14 +53,14 @@ impl<Id: Clone> SubmissionProgress<Id> {
                 TransactionUpdate::Confirmed { snapshot_number } => {
                     return Some(SubmissionOutcome::Confirmed {
                         head_id: self.head_id,
-                        tx_id: self.tx_id.clone(),
+                        tx_id: self.tx_id,
                         snapshot_number: snapshot_number.to_string(),
                     });
                 }
                 TransactionUpdate::Invalid { reason } => {
                     return Some(SubmissionOutcome::Invalid {
                         head_id: self.head_id,
-                        tx_id: self.tx_id.clone(),
+                        tx_id: self.tx_id,
                         validation_error: reason,
                     });
                 }
@@ -78,7 +75,7 @@ impl<Id: Clone> SubmissionProgress<Id> {
         Some(if self.accepted {
             SubmissionOutcome::Pending {
                 head_id: self.head_id,
-                tx_id: self.tx_id.clone(),
+                tx_id: self.tx_id,
                 wait_timed_out: timed_out,
             }
         } else {

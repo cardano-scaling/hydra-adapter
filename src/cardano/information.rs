@@ -93,26 +93,9 @@ pub struct OutputInformation {
 pub struct UtxoInformation {
     pub utxos: Vec<OutputInformation>,
 }
-/// A fully validated snapshot with its original supplemental output metadata.
-pub struct Snapshot {
-    outputs: Utxo,
-    wire: Json,
-}
-
-impl Snapshot {
-    pub(super) fn decode(json: Json) -> Result<Self, QueryError> {
-        let outputs = validated_snapshot(&json)?;
-        Ok(Self {
-            outputs,
-            wire: json,
-        })
-    }
-
-    pub(super) fn information(self, filter: &UtxoFilter) -> Result<UtxoInformation, QueryError> {
-        let Self {
-            outputs: typed,
-            wire: json,
-        } = self;
+impl UtxoInformation {
+    pub(crate) fn decode(json: Json, filter: &UtxoFilter) -> Result<Self, QueryError> {
+        let typed = decode_utxo(&json)?;
         let wire = json
             .as_object()
             .ok_or_else(|| QueryError::InvalidResponse("expected a UTxO map".into()))?;
@@ -147,7 +130,7 @@ impl Snapshot {
                 reference_script: raw.get("referenceScript").cloned().unwrap_or(Json::Null),
             });
         }
-        Ok(UtxoInformation { utxos })
+        Ok(Self { utxos })
     }
 }
 
@@ -171,8 +154,8 @@ fn value_balances(value: &Value) -> Result<AssetBalances, QueryError> {
     AssetBalances::from_entries(entries).map_err(invalid_balance)
 }
 
-fn snapshot_asset_balances(json: Json, filter: &UtxoFilter) -> Result<AssetBalances, QueryError> {
-    let outputs = validated_snapshot(&json)?;
+fn utxo_asset_balances(json: Json, filter: &UtxoFilter) -> Result<AssetBalances, QueryError> {
+    let outputs = decode_utxo(&json)?;
     let mut entries = Vec::new();
     for item in outputs.into_values() {
         if !filter.matches_address(item.output.address.as_slice())
@@ -210,7 +193,7 @@ fn invalid_asset(error: AssetError) -> QueryError {
     )
 }
 
-pub(super) fn validated_snapshot(json: &Json) -> Result<Utxo, QueryError> {
+fn decode_utxo(json: &Json) -> Result<Utxo, QueryError> {
     // Validate the entire response before filtering; malformed data is never hidden.
     let typed: Utxo = serde_json::from_value(json.clone()).map_err(invalid)?;
     let wire = json
@@ -318,10 +301,10 @@ mod tests {
     const OTHER: &str = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
 
     #[test]
-    fn snapshot_balances_sum_matching_outputs_by_exact_asset_identity() {
+    fn utxo_balances_sum_matching_outputs_by_exact_asset_identity() {
         let first_policy = "11".repeat(28);
         let second_policy = "22".repeat(28);
-        let snapshot = serde_json::json!({
+        let response = serde_json::json!({
             format!("{}#0", "aa".repeat(32)): {
                 "address": OWNER,
                 "value": {"lovelace": 1, &first_policy: {"": u64::MAX, "00ff": 5}}
@@ -340,7 +323,7 @@ mod tests {
             }
         });
         let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
-        let entries = snapshot_asset_balances(snapshot.clone(), &filter)
+        let entries = utxo_asset_balances(response.clone(), &filter)
             .unwrap()
             .into_entries()
             .collect::<Vec<_>>();
@@ -359,7 +342,7 @@ mod tests {
 
         // An asset filter selects whole outputs, like the existing UTxO query.
         let filter = UtxoFilter::new(Some(OWNER), Some(&format!("{second_policy}.00ff"))).unwrap();
-        let entries = snapshot_asset_balances(snapshot, &filter)
+        let entries = utxo_asset_balances(response, &filter)
             .unwrap()
             .into_entries()
             .collect::<Vec<_>>();
@@ -370,9 +353,9 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_balances_are_empty_for_no_matching_native_assets() {
+    fn utxo_balances_are_empty_for_no_matching_native_assets() {
         let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
-        for snapshot in [
+        for response in [
             serde_json::json!({}),
             serde_json::json!({
                 format!("{}#0", "aa".repeat(32)): {
@@ -386,7 +369,7 @@ mod tests {
             }),
         ] {
             assert_eq!(
-                snapshot_asset_balances(snapshot, &filter)
+                utxo_asset_balances(response, &filter)
                     .unwrap()
                     .into_entries()
                     .count(),
@@ -396,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_balances_reject_malformed_outputs_even_outside_the_filter() {
+    fn utxo_balances_reject_malformed_outputs_even_outside_the_filter() {
         let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
         for quantity in [
             serde_json::json!(-1),
@@ -404,32 +387,32 @@ mod tests {
             serde_json::json!(1.5),
             serde_json::json!("invalid"),
         ] {
-            let snapshot = serde_json::json!({
+            let response = serde_json::json!({
                 format!("{}#0", "aa".repeat(32)): {
                     "address": OTHER,
                     "value": {"lovelace": 1, "11".repeat(28): {"": quantity}}
                 }
             });
             assert!(matches!(
-                snapshot_asset_balances(snapshot, &filter),
+                utxo_asset_balances(response, &filter),
                 Err(QueryError::InvalidResponse(_))
             ));
         }
     }
 
     #[test]
-    fn snapshot_balances_reject_duplicate_transaction_input_aliases() {
+    fn utxo_balances_reject_duplicate_transaction_input_aliases() {
         let output = serde_json::json!({
             "address": OWNER, "value": {"lovelace": 1, "11".repeat(28): {"": 7}}
         });
-        let snapshot = serde_json::json!({
+        let response = serde_json::json!({
             format!("{}#0", "aa".repeat(32)): output.clone(),
             format!("{}#0", "AA".repeat(32)): output,
         });
         let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
 
         assert!(matches!(
-            snapshot_asset_balances(snapshot, &filter),
+            utxo_asset_balances(response, &filter),
             Err(QueryError::InvalidResponse(message)) if message == "duplicate transaction input aliases"
         ));
     }
@@ -586,14 +569,14 @@ mod tests {
         let owner = "addr_test1qzmhcdm7kem22gfvpfarhkl3wlyvs7yhdq7540n7rmt740g04uj2h7takplez6v84djvjdxrj5ujq9lmz2pl5layp2jsgll8na";
         let other = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
         let policy = "11".repeat(28);
-        let snapshot = serde_json::json!({
+        let response = serde_json::json!({
             format!("{}#0", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"":u64::MAX}}},
             format!("{}#1", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"":1}}},
             format!("{}#2", "aa".repeat(32)): {"address":other, "value":{"lovelace":1, &policy:{"":7}}},
         });
-        let holdings = Snapshot::decode(snapshot)
-            .and_then(|snapshot| snapshot.information(&UtxoFilter::new(Some(owner), None).unwrap()))
-            .unwrap();
+        let holdings =
+            UtxoInformation::decode(response, &UtxoFilter::new(Some(owner), None).unwrap())
+                .unwrap();
         let balances = holdings.asset_balances().unwrap();
         assert_eq!(
             serde_json::to_value(balances).unwrap(),
@@ -613,14 +596,12 @@ mod tests {
             serde_json::json!(1.5),
             serde_json::json!("invalid"),
         ] {
-            let snapshot = serde_json::json!({
+            let response = serde_json::json!({
                 format!("{}#0", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"01":1}}},
                 format!("{}#1", "aa".repeat(32)): {"address":other, "value":{"lovelace":1, &policy:{"01":quantity}}},
             });
             assert!(matches!(
-                Snapshot::decode(snapshot)
-                    .and_then(|snapshot| snapshot
-                        .information(&UtxoFilter::new(Some(owner), None).unwrap())),
+                UtxoInformation::decode(response, &UtxoFilter::new(Some(owner), None).unwrap()),
                 Err(QueryError::InvalidResponse(_))
             ));
         }
