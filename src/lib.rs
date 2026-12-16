@@ -11,23 +11,25 @@ pub mod signing;
 mod submission;
 pub use submission::{SubmissionOutcome, SubmissionRequest, SubmissionUncertainty};
 mod agent_api;
+pub mod cardano;
 mod confirmation;
 mod identity;
+pub mod ledger;
 mod offer;
 mod trade_store;
 mod types;
-mod utxo;
 mod workflow;
-pub use utxo::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
+pub use cardano::{DatumOption, LedgerTxOut, ScriptRef, TxOut, Utxo, Value};
 
-pub use client::{HttpOptions, HydraClient};
-pub use error::QueryError;
-pub use information::{
-    AssetAmount, HeadInformation, HeadStateKind, OutputInformation, ProtocolParameters, UtxoFilter,
+pub use cardano::{
+    AssetAmount, OutputInformation, ProtocolParameters, TxId, TxIn, TxInParseError, UtxoFilter,
     UtxoInformation,
 };
+pub use client::{HttpOptions, HydraClient, LedgerClient};
+pub use error::QueryError;
+pub use information::{HeadInformation, HeadStateKind};
 pub use trade_store::TradeStore;
-pub use types::{HeadId, HydraConfig, TxId, TxIn, TxInParseError};
+pub use types::{HeadId, HydraConfig};
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,5 @@
-use super::{IdentityError, IdentitySessions, presentation, proof::OwnershipProof};
+use super::{IdentityError, IdentitySessions, presentation};
+use crate::cardano::proof::OwnershipProof;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},

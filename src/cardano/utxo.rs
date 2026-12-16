@@ -1,6 +1,6 @@
 //! Hydra's JSON layout mapped onto Pallas ledger types.
 
-use crate::TxIn;
+use super::TxIn;
 use pallas_addresses::Address;
 use pallas_codec::{
     minicbor,

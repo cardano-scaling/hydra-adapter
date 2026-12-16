@@ -61,14 +61,16 @@ flowchart TD
     App --> Identity["identity/sessions.rs: session operations"]
     Web --> Identity
     Identity --> Menu
-    Identity --> Proof["identity.rs and proof.rs: ownership rules"]
+    Identity --> Proof["cardano/address.rs and proof.rs: ownership verification"]
     App --> Trades["TradeStore and workflow.rs rules"]
     App --> Signing["signing/service.rs: signing execution"]
     Web --> Signing
-    Signing --> Model["signing/model.rs and transaction.rs: signing rules"]
+    Signing --> Model["signing/model.rs: signing rules"]
+    Model --> Transaction["SigningTransaction: Cardano witness operations"]
     App --> Hydra["client.rs: Hydra I/O"]
     Signing --> Hydra
-    Hydra --> Decode["Wire decoding and typed asset rules"]
+    Hydra --> Ledger["ledger::Ledger: typed ledger operations"]
+    Ledger --> Cardano["cardano: decoding, IDs and submission encoding"]
     Hydra --> Confirm["confirmation.rs: observation
 submission/reconciliation.rs: outcome rules"]
     Hydra -->|HTTP| Node["Hydra node"]
@@ -97,20 +99,76 @@ does not enable offer creation by itself.
 | Feature | Decisions and invariants | Effects and coordination | Presentation or wire format |
 | --- | --- | --- | --- |
 | Menu and funds | [`conversation.rs`](../src/conversation.rs), [`conversation/menu.rs`](../src/conversation/menu.rs) | [`application.rs`](../src/application.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) | [`agent_api.rs`](../src/agent_api.rs), [`agent_api/presentation.rs`](../src/agent_api/presentation.rs) |
-| Identity | [`identity.rs`](../src/identity.rs), [`identity/proof.rs`](../src/identity/proof.rs) | [`identity/sessions.rs`](../src/identity/sessions.rs) | [`identity/web.rs`](../src/identity/web.rs), [`identity/presentation.rs`](../src/identity/presentation.rs) |
+| Identity | [`identity.rs`](../src/identity.rs), [`cardano/address.rs`](../src/cardano/address.rs), [`cardano/proof.rs`](../src/cardano/proof.rs) | [`identity/sessions.rs`](../src/identity/sessions.rs) | [`identity/web.rs`](../src/identity/web.rs), [`identity/presentation.rs`](../src/identity/presentation.rs) |
 | Trade state | [`workflow.rs`](../src/workflow.rs) | [`trade_store.rs`](../src/trade_store.rs) | A2A presentation; trade actions remain disabled |
-| Asset identity and amounts | [`assets.rs`](../src/assets.rs) | Head queries through `HydraClient` | [`information.rs`](../src/information.rs), [`utxo.rs`](../src/utxo.rs) |
-| Signing | [`signing/model.rs`](../src/signing/model.rs), [`signing/transaction.rs`](../src/signing/transaction.rs) | [`signing/service.rs`](../src/signing/service.rs) | [`signing/web.rs`](../src/signing/web.rs), [`signing/response.rs`](../src/signing/response.rs) |
+| Asset identity and amounts | [`cardano/assets.rs`](../src/cardano/assets.rs), [`assets.rs`](../src/assets.rs) | Head queries through `HydraClient` | [`cardano/information.rs`](../src/cardano/information.rs), [`cardano/utxo.rs`](../src/cardano/utxo.rs) |
+| Signing | [`signing/model.rs`](../src/signing/model.rs), [`cardano/transaction.rs`](../src/cardano/transaction.rs) | [`signing/service.rs`](../src/signing/service.rs) | [`signing/web.rs`](../src/signing/web.rs), [`signing/response.rs`](../src/signing/response.rs) |
 | Submission outcomes | [`submission/reconciliation.rs`](../src/submission/reconciliation.rs) | [`client.rs`](../src/client.rs), [`confirmation.rs`](../src/confirmation.rs) | [`submission.rs`](../src/submission.rs) and Hydra event decoding |
 | Browser signing primitives | [`web/src/signer.js`](../web/src/signer.js) | [`web/src/worker.js`](../web/src/worker.js), [`web/src/api.js`](../web/src/api.js) | [`web/src/app.js`](../web/src/app.js), [`web/src/identity.js`](../web/src/identity.js) |
 | Deployment and HTTP policy | [`config.rs`](../src/config.rs) | [`server.rs`](../src/server.rs), [`bin/server.rs`](../src/bin/server.rs) | [`browser_http.rs`](../src/browser_http.rs) |
 
-`types.rs` supplies shared identifiers and `error.rs` supplies query errors.
+`types.rs` supplies the Hydra Head identifier and endpoint configuration;
+`cardano/types.rs` supplies Cardano transaction identifiers and inputs.
+`error.rs` supplies query errors.
 `lib.rs` defines the public Rust library surface. The existing
 `signing::SigningNetwork` name remains an alias of the shared configuration type.
 Opaque Hydra metadata can remain JSON; validated asset identities and balance
 arithmetic use bytes and integers internally. Public amounts remain decimal
 strings, and asset names remain exact hex strings.
+
+## Ledger boundary
+
+The crate contains a dedicated [`cardano`](../src/cardano/mod.rs) module.
+[`Ledger`](../src/ledger.rs) defines the operations used by
+`LedgerClient<L>`: full snapshot decoding, output filtering/presentation,
+protocol parameters, transaction identity and submission encoding. The client
+owns HTTP policy, Head checks and submission/confirmation coordination.
+The ledger implementation performs no network I/O and does not evaluate
+transactions; Hydra remains responsible for ledger validation.
+
+```mermaid
+flowchart TD
+    Service["Current application, identity and signing services"] --> Default["HydraClient = LedgerClient&lt;Cardano&gt;"]
+    Default --> Core["Shared Hydra transport and confirmation"]
+    Core --> Interface["Ledger: associated transaction, ID, UTxO and query types"]
+    Cardano["cardano::Cardano"] -.->|implements| Interface
+    Core --> Node["Hydra node API"]
+    Signing["Shared SigningState"] --> SigningInterface["SigningTransaction operations"]
+    Witnesses["cardano::transaction"] -.->|implements| SigningInterface
+    Cardano --> Codecs["Conway outputs, protocol parameters and transaction envelope"]
+    Identity["Identity sessions: challenge lifecycle and consumption"] --> Proof["cardano: addresses and ownership proofs"]
+    Balances["Shared checked balance aggregation"] --> Keys["Generic ordered asset identities"]
+```
+
+`HydraClient` and the existing root exports remain Cardano compatibility APIs.
+Other library users can implement `Ledger` and instantiate `LedgerClient<L>`.
+Its `submit` and `submit_and_wait` methods take that ledger's typed transaction;
+the existing Cardano `submit_transaction` methods decode their `cborHex`
+request before any I/O. Outcomes and confirmation events carry the selected
+ledger's transaction ID. Cardano submissions retain the exact supplied bytes.
+
+`cardano` owns concrete asset identities, network selection, addresses, ownership
+proof verification, UTxO codecs, transaction hashing and witness handling.
+`assets.rs` owns checked aggregation over any ordered asset identity.
+`SigningState<T>` owns signer eligibility, lifecycle and atomic state changes;
+`SigningTransaction` provides signature verification, payload comparison and
+witness combination. Its associated transaction-ID type also determines the
+stored submission outcome through `Finished`. A failed merge/encoding never
+replaces accepted state.
+
+This is an implementation boundary inside one Cargo package, not a separate
+crate or a runtime plugin system. The current executable, browser wallet flow,
+identity views, offer asset labels and prepared-signing configuration still
+select Cardano. A second production ledger needs its wallet integration and
+service composition. The shared client also assumes the current Hydra endpoint,
+event and 28-byte Head ID contracts; a different Hydra API requires adapting
+those contracts. L1 submission remains a Cardano-specific convenience path.
+There is no bridge or cross-chain asset transfer.
+
+Tests use a non-Cardano implementation with vector outputs, string transaction
+IDs and a different submission envelope. They exercise production HTTP and
+WebSocket paths, Head checks and the shared signing state machine. This checks
+the boundary without claiming another blockchain is supported in production.
 
 ## Follow a request
 
@@ -162,7 +220,7 @@ a transition. Do not turn a non-atomic Head/UTxO query into a balance reservatio
 Rule tests live beside conversation, asset, signing-model and reconciliation
 logic. Session/signing tests also cover expiry, concurrency and job draining.
 HTTP contract and mock-node tests live in `tests/a2a.rs`, `tests/http.rs`,
-`tests/signing.rs`, `tests/submission.rs` and `tests/utxo.rs`. Browser tests cover
+`tests/signing.rs`, `tests/submission.rs`, `tests/utxo.rs` and `tests/ledger.rs`. Browser tests cover
 wallet/key-file flows; JavaScript unit tests cover signing primitives and HTTP
 transport. Keep existing behavioral assertions when moving code between modules.
 

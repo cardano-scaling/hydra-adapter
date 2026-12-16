@@ -1,5 +1,3 @@
-use pallas_crypto::hash::Hash;
-
 use serde::Deserialize;
 use std::fmt;
 
@@ -8,8 +6,8 @@ pub struct HydraConfig {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
-#[serde(transparent)]
-pub struct HeadId(Hash<28>);
+#[serde(try_from = "String", into = "String")]
+pub struct HeadId([u8; 28]);
 
 impl fmt::Display for HeadId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -30,111 +28,15 @@ impl TryFrom<String> for HeadId {
     type Error = hex::FromHexError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse().map(Self)
+        let mut bytes = [0; 28];
+        hex::decode_to_slice(value, &mut bytes)?;
+        Ok(Self(bytes))
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, serde::Serialize,
-)]
-#[serde(transparent)]
-pub struct TxId(Hash<32>);
-
-impl fmt::Display for TxId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl TryFrom<&str> for TxId {
-    type Error = hex::FromHexError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        value.parse().map(Self)
-    }
-}
-
-impl From<Hash<32>> for TxId {
-    fn from(value: Hash<32>) -> Self {
-        Self(value)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct TxIn {
-    pub tx_id: TxId,
-    pub index: u16,
-}
-
-impl TryFrom<&str> for TxIn {
-    type Error = TxInParseError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        let (hash, index) = value.split_once('#').ok_or(TxInParseError::InvalidFormat)?;
-        if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(TxInParseError::InvalidFormat);
-        }
-
-        let tx_id = TxId::try_from(hash).map_err(TxInParseError::InvalidTxId)?;
-
-        let index = index.parse::<u16>().map_err(TxInParseError::InvalidIndex)?;
-
-        Ok(Self { tx_id, index })
-    }
-}
-
-impl From<TxIn> for pallas_primitives::TransactionInput {
-    fn from(input: TxIn) -> Self {
-        Self {
-            transaction_id: input.tx_id.0,
-            index: u64::from(input.index),
-        }
-    }
-}
-
-impl TryFrom<pallas_primitives::TransactionInput> for TxIn {
-    type Error = std::num::TryFromIntError;
-
-    fn try_from(input: pallas_primitives::TransactionInput) -> Result<Self, Self::Error> {
-        Ok(Self {
-            tx_id: TxId(input.transaction_id),
-            index: input.index.try_into()?,
-        })
-    }
-}
-
-#[derive(Debug)]
-pub enum TxInParseError {
-    InvalidFormat,
-    InvalidTxId(hex::FromHexError),
-    InvalidIndex(std::num::ParseIntError),
-}
-
-impl fmt::Display for TxInParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidFormat => {
-                write!(
-                    f,
-                    "expected a transaction hash followed by # and a decimal index"
-                )
-            }
-            Self::InvalidTxId(err) => {
-                write!(f, "invalid transaction ID: {err}")
-            }
-            Self::InvalidIndex(err) => {
-                write!(f, "invalid output index: {err}")
-            }
-        }
-    }
-}
-
-impl TryFrom<String> for TxIn {
-    type Error = TxInParseError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+impl From<HeadId> for String {
+    fn from(id: HeadId) -> Self {
+        id.to_string()
     }
 }
 
@@ -148,7 +50,7 @@ mod tests {
 
         let id: HeadId = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(id, HeadId([0xab; 28].into()));
+        assert_eq!(id, HeadId([0xab; 28]));
     }
 
     #[test]
@@ -166,102 +68,10 @@ mod tests {
 
     #[test]
     fn formats_head_id_as_hex() {
-        let id = HeadId([0x0a; 28].into());
+        let id = HeadId([0x0a; 28]);
         let expected = "0a".repeat(28);
 
         assert_eq!(id.to_string(), expected);
         assert_eq!(format!("{id:#?}"), format!("HeadId({expected})"));
-    }
-
-    #[test]
-    fn parses_transaction_id() {
-        let input = "ab".repeat(32);
-
-        let id = TxId::try_from(input.as_str()).unwrap();
-
-        assert_eq!(id, TxId([0xab; 32].into()));
-    }
-
-    #[test]
-    fn parses_transaction_input() {
-        let input = format!("{}#3", "ab".repeat(32));
-
-        let tx_in = TxIn::try_from(input.as_str()).unwrap();
-
-        assert_eq!(
-            tx_in,
-            TxIn {
-                tx_id: TxId([0xab; 32].into()),
-                index: 3,
-            }
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_transaction_input_format() {
-        let hash = "ab".repeat(32);
-
-        for input in [
-            hash.clone(),
-            format!("{hash}#"),
-            format!("{hash}#-1"),
-            format!("{hash}#+1"),
-            format!("{hash}#1#2"),
-        ] {
-            assert!(
-                matches!(
-                    TxIn::try_from(input.as_str()),
-                    Err(TxInParseError::InvalidFormat)
-                ),
-                "Unexpected result for {input}"
-            );
-        }
-    }
-
-    #[test]
-    fn checks_transaction_input_index_bounds() {
-        let hash = "ab".repeat(32);
-
-        for index in [0u16, u16::MAX] {
-            let input = format!("{hash}#{index}");
-            let tx_in = TxIn::try_from(input.as_str()).unwrap();
-
-            assert_eq!(tx_in.index, index);
-        }
-
-        let input = format!("{hash}#65536");
-
-        assert!(matches!(
-            TxIn::try_from(input.as_str()),
-            Err(TxInParseError::InvalidIndex(_))
-        ));
-    }
-
-    #[test]
-    fn decodes_transaction_id_from_json() {
-        let json = serde_json::to_string(&"ab".repeat(32)).unwrap();
-
-        let id: TxId = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(id, TxId([0xab; 32].into()));
-    }
-
-    #[test]
-    fn rejects_invalid_transaction_ids_from_json() {
-        for input in ["ab".repeat(31), "ab".repeat(33), "zz".repeat(32)] {
-            let json = serde_json::to_string(&input).unwrap();
-
-            assert!(
-                serde_json::from_str::<TxId>(&json).is_err(),
-                "accepted invalid transaction ID: {input}"
-            );
-        }
-    }
-
-    #[test]
-    fn formats_transaction_id_as_hex() {
-        let id = TxId([0x0a; 32].into());
-
-        assert_eq!(id.to_string(), "0a".repeat(32));
     }
 }

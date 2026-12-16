@@ -18,7 +18,8 @@ sequenceDiagram
     participant API as A2A transport and presenter
     participant App as Application
     participant Identity as Identity sessions and menu rules
-    participant Client as HydraClient and decoding
+    participant Client as HydraClient transport
+    participant Ledger as Cardano ledger implementation
     participant Node as Hydra node
 
     User->>API: Menu input 5, contextId, sessionToken
@@ -39,7 +40,8 @@ sequenceDiagram
     end
     Client->>Node: GET /snapshot/utxo
     Node-->>Client: Snapshot UTxO JSON
-    Client->>Client: Validate snapshot and filter outputs by address
+    Client->>Ledger: Decode complete snapshot, then filter by address
+    Ledger-->>Client: Typed UtxoInformation
     Client-->>App: Typed UtxoInformation
     App-->>API: MenuReply containing FundsReply
     API-->>User: A2A JSON with menu and address/l1/l2 funds
@@ -59,7 +61,8 @@ session stores the verified address for later menu requests.
 sequenceDiagram
     participant Agent as Agent or A2A client
     participant API as A2A transport and application
-    participant Identity as Identity sessions and proof rules
+    participant Identity as Identity sessions
+    participant Proof as Cardano ownership verification
     participant Browser as Browser verification page
     participant Web as Identity HTTP routes
 
@@ -75,7 +78,9 @@ sequenceDiagram
     Browser->>Browser: Sign locally using wallet or key file
     Browser->>Web: POST signed ownership proof
     Web->>Identity: Verify proof and consume challenge atomically
-    Identity->>Identity: Store verified address
+    Identity->>Proof: Verify signature against address and challenge payload
+    Proof-->>Identity: Valid proof or typed error
+    Identity->>Identity: Recheck expiry and store verified address
     Identity-->>Web: Verification succeeded
     Web-->>Browser: Verified status JSON
     Agent->>API: Menu input 4 with conversation credentials
@@ -98,6 +103,7 @@ sequenceDiagram
     participant Browser as Browser signing page
     participant Signing as Signing HTTP routes and service
     participant Model as Signing model and shared state
+    participant Ledger as Cardano transaction implementation
     participant Client as HydraClient and confirmation observer
     participant Node as Hydra node
     participant Agent as Agent through A2A
@@ -109,6 +115,12 @@ sequenceDiagram
     Browser->>Browser: Review and sign locally
     Browser->>Signing: POST transaction CBOR with witnesses
     Signing->>Model: Validate payload and merge signatures atomically
+    Model->>Ledger: Decode, verify witnesses and compare payload
+    Ledger-->>Model: Verified transaction operations
+    Model->>Model: Check signer eligibility and preserve existing signatures
+    Model->>Ledger: Merge candidate signatures and encode exact payload
+    Ledger-->>Model: Encoded transaction or error
+    Model->>Model: Commit candidate only after successful encoding
     Model-->>Signing: Waiting for signers or ready to submit
     opt All required signatures present
         Signing->>Signing: Register tracked submission job
@@ -117,11 +129,15 @@ sequenceDiagram
     Note over Signing,Client: Ready job runs independently of browser response timing
     opt Submission job registered
         Signing-)Client: Submit signed transaction and await outcome
+        Client->>Ledger: Decode submission bytes and obtain transaction ID
+        Ledger-->>Client: Typed transaction and ID
         Client->>Node: GET /head for submission preflight
         Node-->>Client: Open Head and matching identifier
         Client->>Node: Connect WebSocket observer
         Node-)Client: Ready Greetings for expected Head
         par HTTP submission
+            Client->>Ledger: Encode transaction envelope
+            Ledger-->>Client: Cardano submission payload
             Client->>Node: POST /transaction exactly once
             Node-->>Client: Submission HTTP response
         and WebSocket observation

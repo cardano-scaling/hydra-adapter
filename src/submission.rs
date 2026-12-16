@@ -1,14 +1,9 @@
 //! Submission wire validation and explicit outcomes, including uncertain delivery.
-use crate::{HeadId, QueryError, TxId};
-use pallas_codec::minicbor;
-use pallas_crypto::hash::Hasher;
+use crate::{HeadId, TxId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) mod reconciliation;
-
-// Adapter resource cap; Hydra enforces the Head's separate ledger maxTxSize.
-const MAX_TRANSACTION_BYTES: usize = 512 * 1024;
 
 /// The caller supplies a fully signed Conway transaction and its intended Head.
 #[derive(Debug, Deserialize)]
@@ -17,30 +12,6 @@ pub struct SubmissionRequest {
     pub head_id: HeadId,
     pub cbor_hex: String,
 }
-impl SubmissionRequest {
-    pub(crate) fn transaction_id(&self) -> Result<TxId, QueryError> {
-        if self.cbor_hex.len() > MAX_TRANSACTION_BYTES * 2 {
-            return Err(QueryError::InvalidTransaction(
-                "transaction exceeds 512 KiB".into(),
-            ));
-        }
-        let bytes = hex::decode(&self.cbor_hex).map_err(|_| {
-            QueryError::InvalidTransaction("cborHex must contain hexadecimal bytes".into())
-        })?;
-        let mut decoder = minicbor::Decoder::new(&bytes);
-        let tx: pallas_primitives::conway::Tx<'_> = decoder.decode().map_err(|_| {
-            QueryError::InvalidTransaction("expected a complete Conway transaction in CBOR".into())
-        })?;
-        if decoder.position() != bytes.len() {
-            return Err(QueryError::InvalidTransaction(
-                "trailing bytes after transaction CBOR".into(),
-            ));
-        }
-        // Hash the body as supplied: re-encoding can change the signed bytes.
-        Ok(Hasher::<256>::hash(tx.transaction_body.raw_cbor()).into())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SubmissionUncertainty {
@@ -57,36 +28,36 @@ pub enum SubmissionUncertainty {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum SubmissionOutcome {
+pub enum SubmissionOutcome<Id = TxId> {
     Confirmed {
         head_id: HeadId,
-        tx_id: TxId,
+        tx_id: Id,
         snapshot_number: String,
     },
     Pending {
         head_id: HeadId,
-        tx_id: TxId,
+        tx_id: Id,
         wait_timed_out: bool,
     },
     Invalid {
         head_id: HeadId,
-        tx_id: TxId,
+        tx_id: Id,
         validation_error: String,
     },
     Rejected {
         head_id: HeadId,
-        tx_id: TxId,
+        tx_id: Id,
         reason: String,
     },
     Unknown {
         head_id: HeadId,
-        tx_id: TxId,
+        tx_id: Id,
         reason: SubmissionUncertainty,
         upstream_status: Option<u16>,
     },
 }
-impl SubmissionOutcome {
-    pub(crate) fn decode(status: u16, json: Value, head_id: HeadId, tx_id: TxId) -> Self {
+impl<Id> SubmissionOutcome<Id> {
+    pub(crate) fn decode(status: u16, json: Value, head_id: HeadId, tx_id: Id) -> Self {
         match (status, json.get("tag").and_then(Value::as_str)) {
             (200, Some("SubmitTxConfirmed")) => {
                 if let Some(number) = json.get("snapshotNumber").and_then(Value::as_u64) {

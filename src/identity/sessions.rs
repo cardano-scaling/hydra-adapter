@@ -1,4 +1,5 @@
-use super::{OwnershipChallenge, ParticipantAddress, proof::OwnershipProof};
+use super::{OwnershipChallenge, ParticipantAddress};
+use crate::cardano::proof::OwnershipProof;
 use crate::{
     config::{Network, ServiceEndpoint},
     conversation::{MenuDecision, MenuInput, UserAction, decide, main_menu, menu::Menu},
@@ -160,7 +161,6 @@ impl IdentitySessions {
             Verification::Verified { address, .. } => Some(VerifiedParticipant {
                 participant_id: session.participant_id,
                 address: address
-                    .address
                     .to_bech32()
                     .map_err(|_| IdentityError::Unavailable)?,
                 network: self.network,
@@ -229,10 +229,9 @@ impl IdentitySessions {
             .filter(|session| session.context_id == context && Instant::now() < session.expires_at)
             .ok_or_else(|| IdentityError::Invalid("Invalid or expired session".into()))?;
         match &session.verification {
-            Verification::Verified { address, .. } => address
-                .address
-                .to_bech32()
-                .map_err(|_| IdentityError::Unavailable),
+            Verification::Verified { address, .. } => {
+                address.to_bech32().map_err(|_| IdentityError::Unavailable)
+            }
             _ => Err(IdentityError::Invalid("Verify an address first".into())),
         }
     }
@@ -283,12 +282,7 @@ impl IdentitySessions {
         }
         let address = ParticipantAddress::try_from(text.trim())
             .map_err(|e| IdentityError::Invalid(e.to_string()))?;
-        let expected = if matches!(self.network, Network::Mainnet) {
-            1
-        } else {
-            0
-        };
-        if address.address.network().value() != expected {
+        if !address.matches_network(self.network) {
             return Err(IdentityError::Invalid(
                 "Address is on the wrong network".into(),
             ));
@@ -318,10 +312,9 @@ impl IdentitySessions {
             network: self.network,
             address: challenge
                 .address
-                .address
                 .to_bech32()
                 .map_err(|_| IdentityError::Unavailable)?,
-            address_hex: hex::encode(challenge.address.address.to_vec()),
+            address_hex: hex::encode(challenge.address.bytes()),
             payment_key_hash: challenge.address.payment_key_hash().to_string(),
             payload_hex: hex::encode(&challenge.payload),
             expires_at: *expires_unix,
@@ -343,7 +336,9 @@ impl IdentitySessions {
         if challenge.is_expired(Instant::now()) {
             return Err(IdentityError::Gone);
         }
-        proof.verify(challenge)?;
+        proof
+            .verify(&challenge.address, &challenge.payload)
+            .map_err(|error| IdentityError::Invalid(error.to_string()))?;
         if challenge.is_expired(Instant::now()) {
             return Err(IdentityError::Gone);
         }

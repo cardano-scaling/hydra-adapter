@@ -3,8 +3,8 @@ use super::{
     SigningNetwork, SigningTarget,
     model::{Outcome, Phase, Session, SigningError},
 };
+use crate::cardano::SignerId;
 use crate::{HeadId, SubmissionOutcome, config::ServiceEndpoint, submission::L1SubmissionOutcome};
-use pallas_crypto::hash::Hash;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -21,7 +21,7 @@ pub(crate) struct SigningStatus {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SigningLink {
-    key_hash: Hash<28>,
+    key_hash: SignerId,
     url: String,
 }
 
@@ -56,7 +56,7 @@ enum IncompleteSubmission {
 pub(super) struct SigningRequest {
     cbor_hex: String,
     tx_id: String,
-    expected_signer: Hash<28>,
+    expected_signer: SignerId,
     target: SigningTarget,
     network: SigningNetwork,
     expires_at: u64,
@@ -109,7 +109,7 @@ pub(super) fn status(
 
 pub(super) fn request(
     session: &Session,
-    signer: Hash<28>,
+    signer: SignerId,
     expires_at: u64,
 ) -> Result<SigningRequest, SigningError> {
     Ok(SigningRequest {

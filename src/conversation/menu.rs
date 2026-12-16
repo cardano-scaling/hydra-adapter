@@ -94,7 +94,7 @@ impl<Action> Menu<Action> {
 mod tests {
     use super::*;
     use crate::{
-        assets::AssetId,
+        cardano::AssetId,
         conversation::{UserAction, main_menu},
     };
 

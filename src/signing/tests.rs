@@ -1,5 +1,6 @@
+use super::model::SigningError as WebError;
 use super::*;
-use super::{model::SigningError as WebError, transaction::Transaction};
+use crate::cardano::transaction::Transaction;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 

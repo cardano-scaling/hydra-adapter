@@ -2,7 +2,6 @@
 mod model;
 mod response;
 mod service;
-mod transaction;
 pub(crate) mod web;
 
 pub use crate::config::Network as SigningNetwork;
@@ -10,7 +9,7 @@ pub(crate) use response::SigningStatus;
 pub use service::{ShutdownOutcome, SigningSession};
 
 use crate::HeadId;
-use pallas_crypto::hash::Hash;
+use crate::cardano::SignerId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -30,7 +29,7 @@ pub struct PreparedSigningRequest {
     pub cbor_hex: String,
     pub target: SigningTarget,
     pub network: SigningNetwork,
-    pub expected_signers: Vec<Hash<28>>,
+    pub expected_signers: Vec<SignerId>,
 }
 
 #[cfg(test)]

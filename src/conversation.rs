@@ -1,7 +1,7 @@
 //! Menu definitions and decisions. No transport, JSON, storage, or network effects belong here.
 pub(crate) mod menu;
 
-use crate::identity::VerifiedParticipant;
+use crate::{cardano::AssetId, identity::VerifiedParticipant, offer::OfferInventory};
 use menu::{Availability, Menu, MenuEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,11 @@ pub(crate) enum UserAction {
     AcceptOffer,
     ViewTrades,
     CancelTrade,
+}
+
+pub(crate) enum AssetAction {
+    Select(AssetId),
+    Back,
 }
 
 impl UserAction {
@@ -84,6 +89,28 @@ pub(crate) fn main_menu(verified: bool) -> Menu<UserAction> {
                 })
         }),
     )
+}
+
+pub(crate) fn asset_menu(inventory: &OfferInventory) -> Menu<AssetAction> {
+    let mut entries = inventory
+        .assets()
+        .iter()
+        .map(|(asset_id, quantity)| {
+            let hex_policy = hex::encode(asset_id.policy());
+            let asset_name = hex::encode(asset_id.name());
+            MenuEntry {
+                action: AssetAction::Select(asset_id.clone()),
+                description: format!("{hex_policy} Name: {asset_name} quantity: {quantity}"),
+                availability: Availability::Available,
+            }
+        })
+        .collect::<Vec<_>>();
+    entries.push(MenuEntry {
+        action: AssetAction::Back,
+        description: "Back to main menu".into(),
+        availability: Availability::Available,
+    });
+    Menu::new("Select an asset:", entries.into_iter().map(Some))
 }
 
 pub(crate) enum MenuInput {
@@ -279,6 +306,77 @@ mod tests {
             assert_eq!(guest.resolve(&number.to_string()), None);
             assert_eq!(verified.resolve(&number.to_string()), None);
         }
+    }
+
+    #[test]
+    fn asset_menu_preserves_exact_identities_totals_and_inventory_order() {
+        use crate::assets::AssetBalances;
+
+        let unnamed = AssetId::new(&[0x11; 28], &[]).unwrap();
+        let binary_name = AssetId::new(&[0x11; 28], &[0, 255]).unwrap();
+        let balances = AssetBalances::from_entries([
+            (binary_name.clone(), 7),
+            (unnamed.clone(), u128::from(u64::MAX)),
+            (unnamed.clone(), 1),
+        ])
+        .unwrap();
+        let inventory =
+            OfferInventory::new(verified(), "ab".repeat(28).try_into().unwrap(), balances);
+        let menu = asset_menu(&inventory);
+        let choices = menu.items().collect::<Vec<_>>();
+
+        assert_eq!(choices.len(), 3);
+        assert_eq!(
+            choices
+                .iter()
+                .map(|choice| choice.number())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert!(
+            choices
+                .iter()
+                .all(|choice| choice.availability().is_available())
+        );
+        assert_eq!(
+            choices[0].description(),
+            format!("{} Name:  quantity: 18446744073709551616", "11".repeat(28))
+        );
+        assert_eq!(
+            choices[1].description(),
+            format!("{} Name: 00ff quantity: 7", "11".repeat(28))
+        );
+        assert_eq!(choices[2].description(), "Back to main menu");
+        assert!(matches!(menu.resolve("1"), Some(AssetAction::Select(asset)) if asset == &unnamed));
+        assert!(
+            matches!(menu.resolve(" 2\n"), Some(AssetAction::Select(asset)) if asset == &binary_name)
+        );
+        assert!(matches!(menu.resolve("3"), Some(AssetAction::Back)));
+        for input in ["0", "4", "01", "+1", "1 please", ""] {
+            assert!(menu.resolve(input).is_none(), "input: {input:?}");
+        }
+        assert_eq!(
+            inventory.assets(),
+            &[(unnamed, u128::from(u64::MAX) + 1), (binary_name, 7)]
+        );
+    }
+
+    #[test]
+    fn empty_asset_inventory_still_offers_back_to_main_menu() {
+        let inventory = OfferInventory::new(
+            verified(),
+            "ab".repeat(28).try_into().unwrap(),
+            crate::assets::AssetBalances::default(),
+        );
+        let menu = asset_menu(&inventory);
+        let choices = menu.items().collect::<Vec<_>>();
+
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].number(), 1);
+        assert_eq!(choices[0].description(), "Back to main menu");
+        assert!(matches!(menu.resolve("1"), Some(AssetAction::Back)));
+        assert!(menu.resolve("2").is_none());
+        assert!(inventory.assets().is_empty());
     }
 
     #[test]

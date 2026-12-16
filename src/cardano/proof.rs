@@ -1,4 +1,4 @@
-use super::{IdentityError, OwnershipChallenge};
+use super::address::ParticipantAddress;
 use coset::{
     CborSerializable, CoseKey, CoseSign1, Label, RegisteredLabel, TaggedCborSerializable,
     cbor::value::Value, iana,
@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum OwnershipProof {
+pub(crate) enum OwnershipProof {
     Wallet {
         signature: String,
         key: String,
@@ -23,13 +23,21 @@ pub(super) enum OwnershipProof {
     },
 }
 
-fn invalid() -> IdentityError {
-    IdentityError::Invalid(
-        "The signature does not prove control of this address for this request".into(),
-    )
+#[derive(Debug)]
+pub(crate) struct InvalidProof;
+
+impl std::fmt::Display for InvalidProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The signature does not prove control of this address for this request")
+    }
+}
+impl std::error::Error for InvalidProof {}
+
+fn invalid() -> InvalidProof {
+    InvalidProof
 }
 
-fn bytes(hex: &str) -> Result<Vec<u8>, IdentityError> {
+fn bytes(hex: &str) -> Result<Vec<u8>, InvalidProof> {
     if hex.len() > 16 * 1024 {
         return Err(invalid());
     }
@@ -37,14 +45,14 @@ fn bytes(hex: &str) -> Result<Vec<u8>, IdentityError> {
 }
 
 fn verify_key(
-    challenge: &OwnershipChallenge,
+    address: &ParticipantAddress,
     public: &[u8],
     signature: &[u8],
     message: &[u8],
-) -> Result<(), IdentityError> {
+) -> Result<(), InvalidProof> {
     let public: [u8; 32] = public.try_into().map_err(|_| invalid())?;
     let signature: [u8; 64] = signature.try_into().map_err(|_| invalid())?;
-    if &Hasher::<224>::hash(&public) != challenge.address.payment_key_hash()
+    if &Hasher::<224>::hash(&public) != address.payment_key_hash()
         || !PublicKey::from(public).verify_strict(message, &Signature::from(signature))
     {
         return Err(invalid());
@@ -53,17 +61,16 @@ fn verify_key(
 }
 
 impl OwnershipProof {
-    pub(super) fn verify(&self, challenge: &OwnershipChallenge) -> Result<(), IdentityError> {
+    pub(crate) fn verify(
+        &self,
+        address: &ParticipantAddress,
+        payload: &[u8],
+    ) -> Result<(), InvalidProof> {
         match self {
             Self::KeyFile {
                 public_key,
                 signature,
-            } => verify_key(
-                challenge,
-                &bytes(public_key)?,
-                &bytes(signature)?,
-                &challenge.payload,
-            ),
+            } => verify_key(address, &bytes(public_key)?, &bytes(signature)?, payload),
             Self::Wallet { signature, key } => {
                 let signature = bytes(signature)?;
                 let signed = CoseSign1::from_slice(&signature)
@@ -72,18 +79,18 @@ impl OwnershipProof {
                 let key = CoseKey::from_slice(&bytes(key)?).map_err(|_| invalid())?;
                 let eddsa = Some(coset::Algorithm::Assigned(iana::Algorithm::EdDSA));
                 let address_label = Label::Text("address".into());
-                let address = signed
+                let signed_address = signed
                     .protected
                     .header
                     .rest
                     .iter()
                     .find(|(label, _)| label == &address_label)
                     .map(|(_, value)| value);
-                if signed.payload.as_deref() != Some(challenge.payload.as_slice())
+                if signed.payload.as_deref() != Some(payload)
                     || signed.protected.header.alg != eddsa
                     || key.alg != eddsa
                     || key.kty != RegisteredLabel::Assigned(iana::KeyType::OKP)
-                    || address != Some(&Value::Bytes(challenge.address.address.to_vec()))
+                    || signed_address != Some(&Value::Bytes(address.bytes()))
                     || !signed.protected.header.crit.is_empty()
                     || !signed.unprotected.crit.is_empty()
                     || signed.unprotected.alg.is_some()
@@ -124,7 +131,7 @@ impl OwnershipProof {
                 };
                 // coset preserves the original protected-header bytes in the signing structure.
                 signed.verify_signature(&[], |signature, message| {
-                    verify_key(challenge, public, signature, message)
+                    verify_key(address, public, signature, message)
                 })
             }
         }

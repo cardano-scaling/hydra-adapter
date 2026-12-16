@@ -32,7 +32,7 @@ pub(super) fn router(session: SigningSession, client: HydraClient) -> Router {
         .route("/signing/{token}/cancel", post(cancel))
         .route("/signing/{token}/{asset}", get(asset))
         .layer(DefaultBodyLimit::max(
-            super::transaction::MAX_TX_BYTES * 2 + 1024,
+            crate::cardano::transaction::MAX_TX_BYTES * 2 + 1024,
         ))
         .route_layer(middleware::from_fn_with_state(origin, boundary))
         .with_state(WebState { session, client })

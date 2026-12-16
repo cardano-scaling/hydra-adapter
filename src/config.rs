@@ -1,14 +1,7 @@
 //! Validated service configuration shared by identity, signing and startup.
-use serde::{Deserialize, Serialize};
 use url::Url;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum Network {
-    Mainnet,
-    Preprod,
-    Preview,
-}
+pub use crate::cardano::Network;
 
 /// The externally reachable root of this adapter, not its upstream Hydra URL.
 #[derive(Debug, Clone)]

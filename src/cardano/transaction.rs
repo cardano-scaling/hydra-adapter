@@ -7,10 +7,10 @@ use pallas_crypto::{
 use pallas_primitives::conway::{Tx, VKeyWitness};
 use std::collections::BTreeMap;
 
-pub(super) const MAX_TX_BYTES: usize = 512 * 1024;
+pub(crate) use super::submission::MAX_TRANSACTION_BYTES as MAX_TX_BYTES;
 
 #[derive(Clone)]
-pub(super) struct Transaction {
+pub(crate) struct Transaction {
     pub body: Vec<u8>,
     witnesses: BTreeMap<u8, Vec<u8>>,
     tail: Vec<u8>,
@@ -114,4 +114,34 @@ fn item(decoder: &mut minicbor::Decoder<'_>) -> Result<Vec<u8>, String> {
     let start = decoder.position();
     decoder.skip().map_err(|_| "invalid CBOR item")?;
     Ok(decoder.input()[start..decoder.position()].to_vec())
+}
+
+impl crate::ledger::SigningTransaction for Transaction {
+    type TransactionId = super::TxId;
+    type Signer = super::SignerId;
+
+    fn decode(encoded: &str) -> Result<Self, String> {
+        Self::decode(encoded)
+    }
+    fn encode(&self) -> Result<String, String> {
+        self.to_hex()
+    }
+    fn same_payload(&self, other: &Self) -> bool {
+        self.same_payload(other)
+    }
+    fn has_signature(&self, signer: &Self::Signer) -> bool {
+        self.signatures.contains_key(signer)
+    }
+    fn signers(&self) -> impl Iterator<Item = Self::Signer> {
+        self.signatures.keys().copied()
+    }
+    fn preserves_signatures(&self, original: &Self) -> bool {
+        original
+            .signatures
+            .iter()
+            .all(|(key, witness)| self.signatures.get(key) == Some(witness))
+    }
+    fn merge_signatures(&mut self, other: Self) {
+        self.signatures.extend(other.signatures);
+    }
 }

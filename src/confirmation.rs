@@ -21,10 +21,10 @@ enum GreetingHeadStatus {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "tag", rename_all_fields = "camelCase")]
-enum ConfirmationEvent {
+enum ConfirmationEvent<Id = TxId> {
     SnapshotConfirmed {
         head_id: HeadId,
-        snapshot: ConfirmationSnapshot,
+        snapshot: ConfirmationSnapshot<Id>,
     },
 
     Greetings {
@@ -33,11 +33,11 @@ enum ConfirmationEvent {
     },
     TxValid {
         head_id: HeadId,
-        transaction_id: TxId,
+        transaction_id: Id,
     },
     TxInvalid {
         head_id: HeadId,
-        transaction: TransactionReference,
+        transaction: TransactionReference<Id>,
         validation_error: ValidationFailure,
     },
 
@@ -46,9 +46,9 @@ enum ConfirmationEvent {
 }
 
 #[derive(Debug, Deserialize)]
-struct ConfirmationSnapshot {
+struct ConfirmationSnapshot<Id> {
     number: u64,
-    confirmed: Vec<TransactionReference>,
+    confirmed: Vec<TransactionReference<Id>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,16 +58,16 @@ struct ValidationFailure {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TransactionReference {
-    tx_id: TxId,
+struct TransactionReference<Id> {
+    tx_id: Id,
 }
 
-impl ConfirmationEvent {
-    fn confirmed_snapshot(&self, expected_head: HeadId, expected_tx: TxId) -> Option<u64> {
+impl<Id: Eq> ConfirmationEvent<Id> {
+    fn confirmed_snapshot(&self, expected_head: HeadId, expected_tx: &Id) -> Option<u64> {
         match self {
             Self::SnapshotConfirmed { head_id, snapshot }
                 if *head_id == expected_head
-                    && snapshot.confirmed.iter().any(|tx| tx.tx_id == expected_tx) =>
+                    && snapshot.confirmed.iter().any(|tx| &tx.tx_id == expected_tx) =>
             {
                 Some(snapshot.number)
             }
@@ -85,24 +85,24 @@ impl ConfirmationEvent {
         }
     }
 
-    fn accepts_transaction(&self, expected_head: HeadId, expected_tx: TxId) -> bool {
+    fn accepts_transaction(&self, expected_head: HeadId, expected_tx: &Id) -> bool {
         match self {
             Self::TxValid {
                 head_id,
                 transaction_id,
-            } => *head_id == expected_head && *transaction_id == expected_tx,
+            } => *head_id == expected_head && transaction_id == expected_tx,
             _ => false,
         }
     }
 
-    fn invalidity_reason(&self, expected_head: HeadId, expected_tx: TxId) -> Option<&str> {
+    fn invalidity_reason(&self, expected_head: HeadId, expected_tx: &Id) -> Option<&str> {
         match self {
             Self::TxInvalid {
                 head_id,
                 transaction,
                 validation_error,
             } => {
-                if *head_id == expected_head && transaction.tx_id == expected_tx {
+                if *head_id == expected_head && &transaction.tx_id == expected_tx {
                     Some(validation_error.reason.as_str())
                 } else {
                     None
@@ -139,8 +139,9 @@ fn websocket_url(node_url: &Url) -> Result<Url, QueryError> {
 
 type ConfirmationSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-pub(crate) struct ConfirmationObserver {
+pub(crate) struct ConfirmationObserver<Id = TxId> {
     socket: ConfirmationSocket,
+    ledger: std::marker::PhantomData<fn() -> Id>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,7 +151,7 @@ pub(crate) enum TransactionUpdate {
     Invalid { reason: String },
 }
 
-impl ConfirmationObserver {
+impl<Id: Eq + serde::de::DeserializeOwned> ConfirmationObserver<Id> {
     async fn connect(
         node_url: &Url,
         connect_timeout: Duration,
@@ -172,14 +173,17 @@ impl ConfirmationObserver {
         .await;
         match result {
             Ok(connection_result) => match connection_result {
-                Ok((socket, _)) => Ok(Self { socket }),
+                Ok((socket, _)) => Ok(Self {
+                    socket,
+                    ledger: std::marker::PhantomData,
+                }),
                 Err(_) => Err(QueryError::Unavailable),
             },
             Err(_) => Err(QueryError::Timeout),
         }
     }
 
-    async fn next_event(&mut self) -> Result<ConfirmationEvent, QueryError> {
+    async fn next_event(&mut self) -> Result<ConfirmationEvent<Id>, QueryError> {
         loop {
             let message = match self.socket.next().await {
                 Some(result) => result.map_err(|error| match error {
@@ -191,7 +195,7 @@ impl ConfirmationObserver {
 
             match message {
                 Message::Text(text) => {
-                    return serde_json::from_str::<ConfirmationEvent>(text.as_str()).map_err(
+                    return serde_json::from_str::<ConfirmationEvent<Id>>(text.as_str()).map_err(
                         |_| QueryError::InvalidResponse("invalid Hydra websocket event".into()),
                     );
                 }
@@ -272,7 +276,7 @@ impl ConfirmationObserver {
     pub(crate) async fn next_update(
         &mut self,
         expected_head: HeadId,
-        expected_tx: TxId,
+        expected_tx: &Id,
         deadline: Instant,
     ) -> Result<TransactionUpdate, QueryError> {
         let result = timeout_at(deadline, async {
@@ -311,6 +315,60 @@ mod tests {
     use tokio_tungstenite::accept_async;
 
     #[tokio::test]
+    async fn observes_non_cardano_transaction_ids_without_changing_head_matching() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let head = HeadId::try_from("ab".repeat(28)).unwrap();
+        let transaction = "test-ledger/transaction-1".to_owned();
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for event in [
+                json!({"tag": "Greetings", "headStatus": "Open", "hydraHeadId": head}),
+                json!({"tag": "TxValid", "headId": head, "transactionId": "another-transaction"}),
+                json!({"tag": "TxValid", "headId": head, "transactionId": transaction}),
+                json!({"tag": "SnapshotConfirmed", "headId": "cd".repeat(28), "snapshot": {"number": 1, "confirmed": [{"txId": transaction}]}}),
+                json!({"tag": "SnapshotConfirmed", "headId": head, "snapshot": {"number": 2, "confirmed": [{"txId": transaction}]}}),
+            ] {
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        };
+        let client = async {
+            let mut observer = ConfirmationObserver::<String>::connect_ready(
+                &url,
+                head,
+                Duration::from_secs(2),
+                4096,
+            )
+            .await
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            assert_eq!(
+                observer
+                    .next_update(head, &transaction, deadline)
+                    .await
+                    .unwrap(),
+                TransactionUpdate::Accepted
+            );
+            assert_eq!(
+                observer
+                    .next_update(head, &transaction, deadline)
+                    .await
+                    .unwrap(),
+                TransactionUpdate::Confirmed { snapshot_number: 2 }
+            );
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn next_update_times_out_while_unrelated_events_arrive() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -330,12 +388,13 @@ mod tests {
         };
 
         let client = async {
-            let mut observer = ConfirmationObserver::connect(&url, Duration::from_secs(2), 4096)
-                .await
-                .unwrap();
+            let mut observer =
+                ConfirmationObserver::<TxId>::connect(&url, Duration::from_secs(2), 4096)
+                    .await
+                    .unwrap();
             let deadline = Instant::now() + Duration::from_millis(40);
 
-            match observer.next_update(head, tx, deadline).await {
+            match observer.next_update(head, &tx, deadline).await {
                 Err(QueryError::Timeout) => {}
                 other => panic!("expected Timeout, got {other:?}"),
             }
@@ -422,13 +481,13 @@ mod tests {
             },
         };
 
-        assert_eq!(event.confirmed_snapshot(head, tx), Some(42));
-        assert_eq!(event.confirmed_snapshot(other_head, tx), None);
+        assert_eq!(event.confirmed_snapshot(head, &tx), Some(42));
+        assert_eq!(event.confirmed_snapshot(other_head, &tx), None);
 
         let absent_tx = TxId::try_from("34".repeat(32).as_str()).unwrap();
-        assert_eq!(event.confirmed_snapshot(head, absent_tx), None);
+        assert_eq!(event.confirmed_snapshot(head, &absent_tx), None);
 
-        assert_eq!(ConfirmationEvent::Other.confirmed_snapshot(head, tx), None);
+        assert_eq!(ConfirmationEvent::Other.confirmed_snapshot(head, &tx), None);
     }
     #[test]
     fn empty_snapshot_does_not_confirm_transaction() {
@@ -445,7 +504,7 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(event.confirmed_snapshot(head, tx), None);
+        assert_eq!(event.confirmed_snapshot(head, &tx), None);
     }
 
     #[test]
@@ -462,7 +521,7 @@ mod tests {
 
         assert!(event.is_ready_greeting(head));
         assert!(!event.is_ready_greeting(other_head));
-        assert!(!ConfirmationEvent::Other.is_ready_greeting(head));
+        assert!(!ConfirmationEvent::<TxId>::Other.is_ready_greeting(head));
     }
     #[test]
     fn non_open_greetings_are_not_ready() {
@@ -510,7 +569,7 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(event.confirmed_snapshot(head, tx), None);
+        assert_eq!(event.confirmed_snapshot(head, &tx), None);
 
         match event {
             ConfirmationEvent::TxValid {
@@ -575,21 +634,21 @@ mod tests {
             },
         };
 
-        assert!(valid.accepts_transaction(head, tx));
+        assert!(valid.accepts_transaction(head, &tx));
         assert_eq!(
-            invalid.invalidity_reason(head, tx),
+            invalid.invalidity_reason(head, &tx),
             Some("input already spent")
         );
 
         for (expected_head, expected_tx) in [(other_head, tx), (head, other_tx)] {
-            assert!(!valid.accepts_transaction(expected_head, expected_tx));
-            assert_eq!(invalid.invalidity_reason(expected_head, expected_tx), None);
+            assert!(!valid.accepts_transaction(expected_head, &expected_tx));
+            assert_eq!(invalid.invalidity_reason(expected_head, &expected_tx), None);
         }
 
-        assert_eq!(valid.invalidity_reason(head, tx), None);
-        assert!(!invalid.accepts_transaction(head, tx));
-        assert!(!ConfirmationEvent::Other.accepts_transaction(head, tx));
-        assert_eq!(ConfirmationEvent::Other.invalidity_reason(head, tx), None);
+        assert_eq!(valid.invalidity_reason(head, &tx), None);
+        assert!(!invalid.accepts_transaction(head, &tx));
+        assert!(!ConfirmationEvent::Other.accepts_transaction(head, &tx));
+        assert_eq!(ConfirmationEvent::Other.invalidity_reason(head, &tx), None);
     }
 
     #[test]
@@ -667,9 +726,10 @@ mod tests {
         };
 
         let client = async {
-            let mut observer = ConfirmationObserver::connect(&url, Duration::from_secs(2), 4096)
-                .await
-                .unwrap();
+            let mut observer =
+                ConfirmationObserver::<TxId>::connect(&url, Duration::from_secs(2), 4096)
+                    .await
+                    .unwrap();
 
             observer
                 .wait_for_greeting(head, Duration::from_secs(2))
@@ -703,7 +763,7 @@ mod tests {
 
             let client = async {
                 let mut observer =
-                    ConfirmationObserver::connect(&url, Duration::from_secs(2), 4096)
+                    ConfirmationObserver::<TxId>::connect(&url, Duration::from_secs(2), 4096)
                         .await
                         .unwrap();
 
@@ -742,7 +802,7 @@ mod tests {
 
             let client = async {
                 let mut observer =
-                    ConfirmationObserver::connect(&url, Duration::from_secs(2), 4096)
+                    ConfirmationObserver::<TxId>::connect(&url, Duration::from_secs(2), 4096)
                         .await
                         .unwrap();
 
