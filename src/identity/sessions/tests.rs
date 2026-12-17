@@ -379,6 +379,107 @@ fn bounds_memory_and_reclaims_expired_sessions() {
     assert!(sessions.menu(&"x".repeat(257), None, None).is_err());
 }
 
+fn verified_seller() -> (IdentitySessions, String) {
+    let sessions = setup();
+    let key = SecretKey::from([23; 32]);
+    let (token, browser) = begin(&sessions, "seller");
+    let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
+    sessions
+        .verify(&browser, &key_proof(&key, &challenge))
+        .unwrap();
+    (sessions, token)
+}
+
+#[test]
+fn inventory_load_blocks_duplicate_requests_and_can_retry_after_failure() {
+    let (sessions, token) = verified_seller();
+    let create = || {
+        sessions
+            .resolve_menu("seller", Some(&token), Some("8"))
+            .unwrap()
+    };
+    assert!(matches!(create().decision, MenuDecision::CreateOffer(_)));
+    let load = sessions.guard_inventory_load("seller", &token);
+    let duplicate = create();
+    assert!(matches!(duplicate.decision, MenuDecision::ShowMenu));
+    assert!(matches!(duplicate.menu, ActiveMenu::LoadingInventory));
+    let loading = menu_session_for_test(&duplicate);
+    assert_eq!(loading["prompt"], "Loading your assets...");
+    assert_eq!(loading["options"], serde_json::json!([]));
+    assert!(loading.get("error").is_none());
+
+    assert!(matches!(load.finish(None), Ok(ActiveMenu::Main(_))));
+    assert!(matches!(
+        sessions.finish_inventory_load("seller", &token, None),
+        Err(IdentityError::Invalid(_))
+    ));
+    assert!(matches!(create().decision, MenuDecision::CreateOffer(_)));
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_inventory_request_allows_the_same_session_to_retry() {
+    use crate::{HydraClient, HydraConfig, TradeStore, application::Application};
+
+    let (sessions, token) = verified_seller();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = HydraClient::new(HydraConfig {
+        node_url: format!("http://{}", listener.local_addr().unwrap()),
+    })
+    .unwrap();
+    let app = Application::new(
+        client,
+        None,
+        Arc::new(Mutex::new(TradeStore::default())),
+        sessions.clone(),
+    );
+
+    // Accept the connection but withhold the response so cancellation happens
+    // while the request is waiting for Hydra, without relying on a sleep.
+    let mut pending = Box::pin(app.menu("seller", Some(&token), Some("8")));
+    let (_connection, _) = tokio::select! {
+        _ = &mut pending => panic!("inventory request finished before the node replied"),
+        result = tokio::time::timeout(Duration::from_secs(3), listener.accept()) => {
+            result.unwrap().unwrap()
+        }
+    };
+    let duplicate = app.menu("seller", Some(&token), Some("8")).await.unwrap();
+    assert!(matches!(
+        duplicate.session.menu,
+        ActiveMenu::LoadingInventory
+    ));
+    drop(pending);
+
+    let retry = sessions
+        .resolve_menu("seller", Some(&token), Some("8"))
+        .unwrap();
+    assert!(matches!(retry.decision, MenuDecision::CreateOffer(_)));
+}
+
+#[test]
+fn rejected_inventory_owner_does_not_leave_the_session_loading() {
+    let (sessions, token) = verified_seller();
+    let create = || {
+        sessions
+            .resolve_menu("seller", Some(&token), Some("8"))
+            .unwrap()
+    };
+    let MenuDecision::CreateOffer(mut owner) = create().decision else {
+        panic!("expected a verified seller");
+    };
+    let load = sessions.guard_inventory_load("seller", &token);
+    owner.participant_id = ParticipantId::new();
+    let inventory = OfferInventory::new(
+        owner,
+        "ab".repeat(28).try_into().unwrap(),
+        crate::assets::AssetBalances::default(),
+    );
+    assert!(matches!(
+        load.finish(Some(inventory)),
+        Err(IdentityError::Invalid(_))
+    ));
+    assert!(matches!(create().decision, MenuDecision::CreateOffer(_)));
+}
+
 #[test]
 fn funds_access_requires_a_verified_unexpired_session_in_the_same_context() {
     let sessions = setup();

@@ -19,6 +19,7 @@ pub(crate) enum UserAction {
     CancelTrade,
 }
 
+#[derive(Clone)]
 pub(crate) enum AssetAction {
     Select(AssetId),
     Back,
@@ -65,7 +66,14 @@ impl UserAction {
                 "Withdraw to L1 (decommit)",
                 Todo("Withdraw ADA or tokens with Head participant approval"),
             ),
-            Self::CreateOffer => ("Create an offer", Todo("Choose assets and set trade terms")),
+            Self::CreateOffer => (
+                "Create an offer",
+                if verified {
+                    Available
+                } else {
+                    Unavailable("Verify an address first")
+                },
+            ),
             Self::AcceptOffer => ("Accept an offer", Todo("Join a trade and review its terms")),
             Self::ViewTrades => (
                 "View my trades",
@@ -74,6 +82,47 @@ impl UserAction {
             Self::CancelTrade => ("Cancel a trade", Todo("Cancel an eligible trade")),
         })
     }
+}
+
+pub(crate) enum ConversationState {
+    MainMenu,
+    LoadingInventory,
+    AssetMenu(OfferInventory),
+}
+
+impl ConversationState {
+    pub(crate) fn active_menu(&self, verified: bool) -> ActiveMenu {
+        match self {
+            Self::MainMenu => ActiveMenu::Main(main_menu(verified)),
+            Self::LoadingInventory => ActiveMenu::LoadingInventory,
+            Self::AssetMenu(inventory) => ActiveMenu::Asset(asset_menu(inventory)),
+        }
+    }
+    pub(crate) fn transition(&mut self, decision: &MenuDecision) {
+        match (&*self, decision) {
+            (Self::MainMenu, MenuDecision::CreateOffer(_)) => {
+                *self = Self::LoadingInventory;
+            }
+            (Self::AssetMenu(_), MenuDecision::BackToMainMenu) => {
+                *self = Self::MainMenu;
+            }
+            _ => {
+                // No state change for other decisions.
+            }
+        }
+    }
+
+    pub(crate) fn inventory_load_failed(&mut self) {
+        if matches!(self, Self::LoadingInventory) {
+            *self = Self::MainMenu;
+        }
+    }
+}
+
+pub(crate) enum ActiveMenu {
+    Main(Menu<UserAction>),
+    LoadingInventory,
+    Asset(Menu<AssetAction>),
 }
 
 pub(crate) fn main_menu(verified: bool) -> Menu<UserAction> {
@@ -117,27 +166,37 @@ pub(crate) enum MenuInput {
     Open,
     Invalid,
     Action(UserAction),
+    Asset(AssetAction),
 }
 
 impl MenuInput {
-    pub(crate) fn parse(input: Option<&str>, menu: &Menu<UserAction>) -> Self {
+    pub(crate) fn parse(input: Option<&str>, menu: &ActiveMenu) -> Self {
         match input {
             None => Self::Open,
-            Some(input) => menu
-                .resolve(input)
-                .copied()
-                .map_or(Self::Invalid, Self::Action),
+            Some(input) => match menu {
+                ActiveMenu::Main(menu) => menu
+                    .resolve(input)
+                    .copied()
+                    .map_or(Self::Invalid, Self::Action),
+                ActiveMenu::LoadingInventory => Self::Open,
+                ActiveMenu::Asset(menu) => menu
+                    .resolve(input)
+                    .cloned()
+                    .map_or(Self::Invalid, Self::Asset),
+            },
         }
     }
 }
 
 pub(crate) enum MenuDecision {
     ShowMenu,
+    BackToMainMenu,
     RejectInput,
     ViewHeadStatus,
     BrowseOffers,
     ConnectAddress,
     ViewFunds(VerifiedParticipant),
+    CreateOffer(VerifiedParticipant),
 }
 
 pub(crate) fn is_available(action: UserAction, verified: bool) -> bool {
@@ -151,6 +210,8 @@ pub(crate) fn decide(input: MenuInput, participant: Option<VerifiedParticipant>)
         MenuInput::Open => return MenuDecision::ShowMenu,
         MenuInput::Invalid => return MenuDecision::RejectInput,
         MenuInput::Action(action) => action,
+        MenuInput::Asset(AssetAction::Back) => return MenuDecision::BackToMainMenu,
+        MenuInput::Asset(AssetAction::Select(_)) => return MenuDecision::RejectInput,
     };
     if !is_available(action, participant.is_some()) {
         return MenuDecision::RejectInput;
@@ -164,9 +225,12 @@ pub(crate) fn decide(input: MenuInput, participant: Option<VerifiedParticipant>)
             Some(participant) => MenuDecision::ViewFunds(participant),
             None => MenuDecision::RejectInput,
         },
+        UserAction::CreateOffer => match participant {
+            Some(participant) => MenuDecision::CreateOffer(participant),
+            None => MenuDecision::RejectInput,
+        },
         UserAction::Deposit
         | UserAction::Withdraw
-        | UserAction::CreateOffer
         | UserAction::AcceptOffer
         | UserAction::ViewTrades
         | UserAction::CancelTrade => MenuDecision::RejectInput,
@@ -204,15 +268,21 @@ mod tests {
     }
 
     #[test]
+    fn create_offer_requires_and_preserves_the_verified_participant() {
+        let input = || MenuInput::Action(UserAction::CreateOffer);
+        assert!(matches!(decide(input(), None), MenuDecision::RejectInput));
+        let owner = verified();
+        let MenuDecision::CreateOffer(participant) = decide(input(), Some(owner.clone())) else {
+            panic!("verified participant should be able to choose an asset");
+        };
+        assert_eq!(participant.participant_id, owner.participant_id);
+        assert_eq!(participant.address, owner.address);
+        assert_eq!(participant.network, owner.network);
+    }
+
+    #[test]
     fn unavailable_actions_and_invalid_input_never_become_commands() {
         for participant in [None, Some(verified())] {
-            assert!(matches!(
-                decide(
-                    MenuInput::Action(UserAction::CreateOffer),
-                    participant.clone()
-                ),
-                MenuDecision::RejectInput
-            ));
             assert!(matches!(
                 decide(MenuInput::Invalid, participant),
                 MenuDecision::RejectInput
@@ -238,7 +308,7 @@ mod tests {
                 (UserAction::ViewFunds, false, true),
                 (UserAction::Deposit, false, false),
                 (UserAction::Withdraw, false, false),
-                (UserAction::CreateOffer, false, false),
+                (UserAction::CreateOffer, false, true),
                 (UserAction::AcceptOffer, false, false),
                 (UserAction::ViewTrades, false, false),
                 (UserAction::CancelTrade, false, false),
@@ -302,7 +372,9 @@ mod tests {
         assert_eq!(verified.resolve("4"), Some(&UserAction::CheckAddressStatus));
         assert_eq!(guest.resolve("5"), None);
         assert_eq!(verified.resolve("5"), Some(&UserAction::ViewFunds));
-        for number in 6..=11 {
+        assert_eq!(guest.resolve("8"), None);
+        assert_eq!(verified.resolve("8"), Some(&UserAction::CreateOffer));
+        for number in [6, 7, 9, 10, 11] {
             assert_eq!(guest.resolve(&number.to_string()), None);
             assert_eq!(verified.resolve(&number.to_string()), None);
         }

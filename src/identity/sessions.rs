@@ -1,10 +1,13 @@
 use super::{OwnershipChallenge, ParticipantAddress};
 use crate::cardano::proof::OwnershipProof;
+use crate::conversation::{ActiveMenu, ConversationState};
+use crate::offer::OfferInventory;
 use crate::{
     config::{Network, ServiceEndpoint},
-    conversation::{MenuDecision, MenuInput, UserAction, decide, main_menu, menu::Menu},
+    conversation::{MenuDecision, MenuInput, decide},
     workflow::ParticipantId,
 };
+use serde::Serialize;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -18,13 +21,16 @@ const MAX_SESSIONS: usize = 1024;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct VerifiedParticipant {
     pub participant_id: ParticipantId,
     pub address: String,
     pub network: Network,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
 pub(crate) enum IdentityView {
     NotConnected,
     Pending,
@@ -33,8 +39,11 @@ pub(crate) enum IdentityView {
     Verified(VerifiedParticipant),
 }
 
+#[derive(Serialize)]
 pub(crate) struct VerificationLink {
+    #[serde(rename = "verificationUrl")]
     pub url: String,
+    #[serde(rename = "verificationExpiresAt")]
     pub expires_at: u64,
 }
 
@@ -42,7 +51,7 @@ pub(crate) struct MenuSession {
     pub token: String,
     pub identity: IdentityView,
     pub decision: MenuDecision,
-    pub menu: Menu<UserAction>,
+    pub menu: ActiveMenu,
     pub verification: Option<VerificationLink>,
 }
 
@@ -69,11 +78,51 @@ pub(crate) struct IdentitySessions {
     network: Network,
 }
 
+/// Only the request that entered LoadingInventory owns this guard.
+/// It holds no mutex while the Hydra request is in flight.
+#[must_use]
+pub(crate) struct InventoryLoadGuard<'a> {
+    sessions: &'a IdentitySessions,
+    context: &'a str,
+    token: &'a str,
+    completed: bool,
+}
+
+impl InventoryLoadGuard<'_> {
+    pub(crate) fn finish(
+        mut self,
+        inventory: Option<OfferInventory>,
+    ) -> Result<ActiveMenu, IdentityError> {
+        let menu = self
+            .sessions
+            .finish_inventory_load(self.context, self.token, inventory)?;
+        self.completed = true;
+        Ok(menu)
+    }
+}
+
+impl Drop for InventoryLoadGuard<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        // Cancellation and early returns bypass normal completion. Never panic
+        // if the session expired or the mutex was poisoned during unwinding.
+        if let Ok(mut sessions) = self.sessions.lock()
+            && let Some(session) = sessions.get_mut(self.token)
+            && session.context_id == self.context
+        {
+            session.state.inventory_load_failed();
+        }
+    }
+}
+
 struct Session {
     participant_id: ParticipantId,
     context_id: String,
     expires_at: Instant,
     verification: Verification,
+    state: ConversationState,
 }
 
 enum Verification {
@@ -144,6 +193,7 @@ impl IdentitySessions {
                         context_id: context.into(),
                         expires_at: now + SESSION_TTL,
                         verification: Verification::NotStarted,
+                        state: ConversationState::MainMenu,
                     },
                 );
                 token
@@ -167,8 +217,12 @@ impl IdentitySessions {
             }),
             _ => None,
         };
-        let menu = main_menu(verified.is_some());
+        let mut menu = session.state.active_menu(verified.is_some());
         let decision = decide(MenuInput::parse(input, &menu), verified.clone());
+
+        session.state.transition(&decision);
+        menu = session.state.active_menu(verified.is_some());
+
         let verification = if matches!(decision, MenuDecision::ConnectAddress) {
             let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);
             if !existing {
@@ -216,6 +270,58 @@ impl IdentitySessions {
             menu,
             verification,
         })
+    }
+
+    pub(crate) fn guard_inventory_load<'a>(
+        &'a self,
+        context: &'a str,
+        token: &'a str,
+    ) -> InventoryLoadGuard<'a> {
+        InventoryLoadGuard {
+            sessions: self,
+            context,
+            token,
+            completed: false,
+        }
+    }
+
+    fn finish_inventory_load(
+        &self,
+        context: &str,
+        credential: &str,
+        inventory: Option<OfferInventory>,
+    ) -> Result<ActiveMenu, IdentityError> {
+        let mut sessions = self.lock()?;
+        let session = sessions
+            .get_mut(credential)
+            .filter(|session| session.context_id == context && Instant::now() < session.expires_at)
+            .ok_or_else(|| IdentityError::Invalid("Invalid or expired session".into()))?;
+
+        if !matches!(session.state, ConversationState::LoadingInventory) {
+            return Err(IdentityError::Invalid(
+                "No inventory request in progress".into(),
+            ));
+        }
+        let Verification::Verified { address, .. } = &session.verification else {
+            return Err(IdentityError::Invalid("Verify an address first".into()));
+        };
+        let Some(inventory) = inventory else {
+            session.state.inventory_load_failed();
+            return Ok(session.state.active_menu(true));
+        };
+        let owner = inventory.owner();
+        let address = address
+            .to_bech32()
+            .map_err(|_| IdentityError::Unavailable)?;
+
+        if owner.participant_id != session.participant_id
+            || owner.address != address
+            || owner.network != self.network
+        {
+            return Err(IdentityError::Invalid("Inventory owner mismatch".into()));
+        }
+        session.state = ConversationState::AssetMenu(inventory);
+        Ok(session.state.active_menu(true))
     }
 
     pub(crate) fn verified_address(

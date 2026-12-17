@@ -73,12 +73,13 @@ impl AgentExecutor for HydraAgent {
                 AgentRequest::Menu {
                     input,
                     session_token,
-                } => presentation::menu(
-                    application
+                } => serde_json::to_value(presentation::menu(
+                    &application
                         .menu(&ctx.context_id, session_token.as_deref(), input.as_deref())
                         .await
                         .map_err(application_error)?,
-                ),
+                ))
+                .map_err(|error| A2AError::internal(error.to_string()))?,
             };
             let mut reply = a2a::Message::new(a2a::Role::Agent, vec![a2a::Part::data(data)]);
             reply.context_id = Some(ctx.context_id);
@@ -204,5 +205,5 @@ fn decode_request(message: &a2a::Message) -> Result<AgentRequest, A2AError> {
 
 #[cfg(test)]
 pub(crate) fn menu_session_for_test(session: &crate::identity::MenuSession) -> serde_json::Value {
-    presentation::menu_session(session)
+    serde_json::to_value(presentation::menu_session(session)).expect("serialize menu session")
 }

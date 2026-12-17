@@ -27,6 +27,10 @@ impl OfferInventory {
     pub(crate) fn assets(&self) -> &[(AssetId, u128)] {
         &self.assets
     }
+
+    pub(crate) fn owner(&self) -> &VerifiedParticipant {
+        &self.owner
+    }
 }
 
 #[cfg(test)]

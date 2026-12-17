@@ -865,7 +865,7 @@ async fn funds_are_fresh_and_scoped_to_the_verified_address() {
     );
     assert_eq!(mock.calls(), 4);
 
-    for input in ["6", "7", "8", "9", "10", "11"] {
+    for input in ["6", "7", "9", "10", "11"] {
         let mut blocked = message.clone();
         blocked["message"]["parts"][0]["data"]["input"] = json!(input);
         let (_, response) = send(&app, &blocked).await;
@@ -880,6 +880,77 @@ async fn funds_are_fresh_and_scoped_to_the_verified_address() {
     injected_address["message"]["parts"][0]["data"]["address"] = json!(other);
     assert!(send(&app, &injected_address).await.0.is_client_error());
     assert_eq!(mock.calls(), 4);
+}
+
+#[tokio::test]
+async fn create_offer_shows_only_owned_assets_and_back_restores_the_main_menu() {
+    use pallas_addresses::{Network, ShelleyAddress, ShelleyDelegationPart, ShelleyPaymentPart};
+
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mut message, address) = verified_funds_request(&app).await;
+    let other = ShelleyAddress::new(
+        Network::Testnet,
+        ShelleyPaymentPart::Key([3; 28].into()),
+        ShelleyDelegationPart::Null,
+    )
+    .to_bech32()
+    .unwrap();
+    let policy = "cc".repeat(28);
+    *mock.utxo.lock().unwrap() = Reply::json(json!({
+        format!("{}#0", "aa".repeat(32)): {"address":address,"value":{"lovelace":5000000,policy.clone():{"ab":2}}},
+        format!("{}#1", "aa".repeat(32)): {"address":address,"value":{"lovelace":2000000,policy.clone():{"ab":3}}},
+        format!("{}#2", "aa".repeat(32)): {"address":other,"value":{"lovelace":2000000,policy.clone():{"ab":7,"cd":8}}},
+    }));
+    message["message"]["parts"][0]["data"]["input"] = json!("8");
+    let (status, reply) = send(&app, &message).await;
+    assert_eq!(status, 200, "{reply}");
+    let menu = &reply["message"]["parts"][0]["data"];
+    assert_eq!(menu["prompt"], "Select an asset:");
+    assert!(menu.get("error").is_none());
+    let options = menu["options"].as_array().unwrap();
+    assert_eq!(options.len(), 2);
+    assert_eq!(
+        options[0]["label"],
+        format!("[1] {policy} Name: ab quantity: 5")
+    );
+    assert_eq!(options[1]["label"], "[2] Back to main menu");
+    assert_eq!(mock.calls(), 2);
+
+    // The selection numbers still refer to the snapshot that was displayed.
+    *mock.utxo.lock().unwrap() = Reply::json(json!({}));
+    message["message"]["parts"][0]["data"]["input"] = json!("5");
+    let (_, reply) = send(&app, &message).await;
+    let invalid = &reply["message"]["parts"][0]["data"];
+    assert!(invalid.get("error").is_some());
+    assert_eq!(invalid["options"], menu["options"]);
+    assert!(invalid.get("funds").is_none());
+
+    message["message"]["parts"][0]["data"]["input"] = json!("2");
+    let (_, reply) = send(&app, &message).await;
+    let main = &reply["message"]["parts"][0]["data"];
+    assert_eq!(main["prompt"], "Select an action:");
+    assert_eq!(main["sessionToken"], menu["sessionToken"]);
+    assert!(main.get("error").is_none());
+    assert!(main.get("offers").is_none());
+    assert_eq!(mock.calls(), 2);
+
+    let (_, reply) = send(&app, &message).await;
+    assert_eq!(reply["message"]["parts"][0]["data"]["offers"], json!([]));
+}
+
+#[tokio::test]
+async fn unavailable_inventory_keeps_the_verified_main_menu() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mut message, _) = verified_funds_request(&app).await;
+    mock.set(Reply::json(json!({"tag":"Idle","contents":{}})));
+    message["message"]["parts"][0]["data"]["input"] = json!("8");
+    let (status, reply) = send(&app, &message).await;
+    assert_eq!(status, 200, "{reply}");
+    let data = &reply["message"]["parts"][0]["data"];
+    assert_eq!(data["inventoryUnavailable"]["code"], "head_not_open");
+    assert!(data.get("error").is_none());
+    assert_eq!(data["prompt"], "Select an action:");
+    assert_eq!(mock.calls(), 1);
 }
 
 #[tokio::test]

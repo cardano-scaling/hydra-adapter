@@ -1,12 +1,13 @@
 use crate::{
     HeadId, HeadInformation, HydraConfig, ProtocolParameters, QueryError, UtxoFilter,
     UtxoInformation,
+    assets::AssetBalances,
     submission::{
         L1SubmissionOutcome,
         reconciliation::{SubmissionEvidence, SubmissionProgress},
     },
 };
-use serde_json::Value;
+use serde_json::Value as Json;
 use std::time::Duration;
 use url::Url;
 
@@ -75,7 +76,7 @@ impl HydraClient {
         })
     }
 
-    async fn response_json(&self, mut response: reqwest::Response) -> Result<Value, QueryError> {
+    async fn response_json(&self, mut response: reqwest::Response) -> Result<Json, QueryError> {
         if response
             .content_length()
             .is_some_and(|n| n > self.options.max_response_bytes as u64)
@@ -92,7 +93,7 @@ impl HydraClient {
         serde_json::from_slice(&body).map_err(|e| QueryError::InvalidResponse(e.to_string()))
     }
 
-    async fn get(&self, path: &str) -> Result<Value, QueryError> {
+    async fn get(&self, path: &str) -> Result<Json, QueryError> {
         let url = self
             .base_url
             .join(path)
@@ -138,8 +139,7 @@ impl HydraClient {
 
     /// An expected-Head preflight is a separate observation, not an atomic binding.
     pub async fn utxos(&self, filter: &UtxoFilter) -> Result<UtxoInformation, QueryError> {
-        self.check_expected_head().await?;
-        UtxoInformation::decode(self.get("snapshot/utxo").await?, filter)
+        UtxoInformation::decode(self.fetch_utxo().await?, filter)
     }
 
     pub async fn protocol_parameters(&self) -> Result<ProtocolParameters, QueryError> {
@@ -325,6 +325,18 @@ impl HydraClient {
                 return Ok(outcome);
             }
         }
+    }
+
+    async fn fetch_utxo(&self) -> Result<Json, QueryError> {
+        self.check_expected_head().await?;
+        self.get("snapshot/utxo").await
+    }
+
+    pub(crate) async fn asset_balances(
+        &self,
+        filter: &UtxoFilter,
+    ) -> Result<AssetBalances, QueryError> {
+        crate::cardano::information::utxo_asset_balances(self.fetch_utxo().await?, filter)
     }
 }
 

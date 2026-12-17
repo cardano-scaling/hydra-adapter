@@ -154,7 +154,10 @@ fn value_balances(value: &Value) -> Result<AssetBalances, QueryError> {
     AssetBalances::from_entries(entries).map_err(invalid_balance)
 }
 
-fn utxo_asset_balances(json: Json, filter: &UtxoFilter) -> Result<AssetBalances, QueryError> {
+pub(crate) fn utxo_asset_balances(
+    json: Json,
+    filter: &UtxoFilter,
+) -> Result<AssetBalances, QueryError> {
     let outputs = decode_utxo(&json)?;
     let mut entries = Vec::new();
     for item in outputs.into_values() {

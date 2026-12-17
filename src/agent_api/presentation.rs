@@ -1,14 +1,15 @@
 //! A2A response projection. These JSON fields never authorize an action.
 use crate::{
+    HeadId, HeadInformation, OutputInformation,
     application::{MenuContent, MenuReply},
     conversation::{
-        MenuDecision,
+        ActiveMenu, MenuDecision,
         menu::{Availability, Menu},
     },
-    identity::{MenuSession, presentation::identity},
+    identity::{IdentityView, MenuSession, VerificationLink},
+    workflow::TradeId,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
 
 #[derive(Serialize)]
 struct MenuOption<'a> {
@@ -20,6 +21,63 @@ struct MenuOption<'a> {
     reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     todo: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+enum MenuError {
+    #[serde(rename = "Choose one of the available numbers")]
+    InvalidSelection,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum QueryStatus<T> {
+    Available(T),
+    Unavailable { code: &'static str, message: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum MenuDetails<'a> {
+    Head(QueryStatus<&'a HeadInformation>),
+    Funds(FundsResponse<'a>),
+    Offers(&'a [TradeId]),
+    InventoryUnavailable { code: &'static str, message: String },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", content = "message", rename_all = "camelCase")]
+enum L1Status {
+    NotConfigured(&'static str),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct L2Funds<'a> {
+    head_id: Option<HeadId>,
+    utxos: &'a [OutputInformation],
+}
+
+#[derive(Serialize)]
+struct FundsResponse<'a> {
+    address: &'a str,
+    l1: L1Status,
+    l2: QueryStatus<L2Funds<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MenuResponse<'a> {
+    prompt: &'a str,
+    options: Vec<MenuOption<'a>>,
+    session_token: &'a str,
+    identity: &'a IdentityView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<MenuError>,
+    #[serde(flatten)]
+    verification: Option<&'a VerificationLink>,
+    #[serde(flatten)]
+    details: Option<MenuDetails<'a>>,
 }
 
 fn menu_options<Action>(menu: &Menu<Action>) -> Vec<MenuOption<'_>> {
@@ -42,63 +100,76 @@ fn menu_options<Action>(menu: &Menu<Action>) -> Vec<MenuOption<'_>> {
         .collect()
 }
 
-pub(crate) fn menu_session(session: &MenuSession) -> Value {
-    let mut data = json!({
-        "prompt": session.menu.prompt(),
-        "options": menu_options(&session.menu),
-        "sessionToken": session.token,
-        "identity": identity(&session.identity),
-    });
+pub(super) fn menu_session(session: &MenuSession) -> MenuResponse<'_> {
+    let (prompt, options) = match &session.menu {
+        ActiveMenu::Main(menu) => (menu.prompt(), menu_options(menu)),
+        ActiveMenu::LoadingInventory => ("Loading your assets...", Vec::new()),
+        ActiveMenu::Asset(menu) => (menu.prompt(), menu_options(menu)),
+    };
+    let mut response = MenuResponse {
+        prompt,
+        options,
+        session_token: &session.token,
+        identity: &session.identity,
+        error: None,
+        verification: session.verification.as_ref(),
+        details: None,
+    };
+
     if matches!(session.decision, MenuDecision::RejectInput) {
-        data["error"] = json!("Choose one of the available numbers");
+        response.error = Some(MenuError::InvalidSelection);
     }
-    if let Some(verification) = &session.verification {
-        data["verificationUrl"] = json!(verification.url);
-        data["verificationExpiresAt"] = json!(verification.expires_at);
-    }
-    data
+
+    response
 }
 
-pub(super) fn menu(reply: MenuReply) -> Value {
-    let mut data = menu_session(&reply.session);
-    match reply.content {
+pub(super) fn menu(reply: &MenuReply) -> MenuResponse<'_> {
+    let mut response = menu_session(&reply.session);
+    match &reply.content {
         MenuContent::None => {}
         MenuContent::Head(result) => {
-            data["head"] = match result {
-                Ok(head) => json!({
-                    "status": "available", "state": head.state,
-                    "headId": head.head_id, "readyToFanout": head.ready_to_fanout,
-                }),
-                Err(error) => failure(error),
+            let status = match result {
+                Ok(head) => QueryStatus::Available(head),
+                Err(error) => QueryStatus::Unavailable {
+                    code: error.code(),
+                    message: error.to_string(),
+                },
             };
+            response.details = Some(MenuDetails::Head(status));
         }
-        MenuContent::Offers(offers) => data["offers"] = json!(offers),
+        MenuContent::Offers(offers) => response.details = Some(MenuDetails::Offers(offers)),
         MenuContent::Funds(funds) => {
-            let l2 = match funds.result {
-                Ok(funds) => json!({
-                    "status": "available", "headId": funds.head.head_id,
-                    "utxos": funds.outputs.utxos,
+            let l2 = match &funds.result {
+                Ok(funds) => QueryStatus::Available(L2Funds {
+                    head_id: funds.head.head_id,
+                    utxos: &funds.outputs.utxos,
                 }),
-                Err(error) => failure(error),
+                Err(error) => QueryStatus::Unavailable {
+                    code: error.code(),
+                    message: error.to_string(),
+                },
             };
-            data["funds"] = json!({
-                "address": funds.address,
-                "l1": { "status": "notConfigured", "message": "L1 queries not configured" },
-                "l2": l2,
+            response.details = Some(MenuDetails::Funds(FundsResponse {
+                address: funds.address.as_str(),
+                l1: L1Status::NotConfigured("L1 query is not configured"),
+                l2,
+            }))
+        }
+        MenuContent::InventoryUnavailable(error) => {
+            response.details = Some(MenuDetails::InventoryUnavailable {
+                code: error.code(),
+                message: error.to_string(),
             });
         }
     }
-    data
-}
-
-fn failure(error: crate::QueryError) -> Value {
-    json!({"status": "unavailable", "code": error.code(), "message": error.to_string()})
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::conversation::{UserAction, main_menu};
+    use serde_json::json;
 
     #[test]
     fn rendered_choices_preserve_typed_numbers_labels_and_availability() {
@@ -127,10 +198,14 @@ mod tests {
                 funds.get("reason"),
                 (!verified).then_some(&json!("Verify an address first"))
             );
-            for option in options
-                .iter()
-                .filter(|item| item["number"].as_u64().unwrap() >= 6)
-            {
+            let create = options.iter().find(|item| item["number"] == 8).unwrap();
+            assert_eq!(create["available"], verified);
+            assert_eq!(create.get("reason"), funds.get("reason"));
+            assert!(create.get("todo").is_none());
+            for option in options.iter().filter(|item| {
+                let number = item["number"].as_u64().unwrap();
+                number >= 6 && number != 8
+            }) {
                 assert_eq!(option["available"], false);
                 assert!(option["todo"].is_string());
                 assert!(option.get("reason").is_none());

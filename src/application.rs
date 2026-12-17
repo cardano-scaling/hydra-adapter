@@ -2,7 +2,8 @@
 use crate::{
     HeadInformation, HeadStateKind, HydraClient, QueryError, UtxoFilter, UtxoInformation,
     conversation::MenuDecision,
-    identity::{IdentityError, IdentitySessions, MenuSession},
+    identity::{IdentityError, IdentitySessions, MenuSession, VerifiedParticipant},
+    offer::OfferInventory,
     signing::{SigningSession, SigningStatus},
     trade_store::TradeStore,
     workflow::TradeId,
@@ -39,6 +40,7 @@ pub(crate) enum MenuContent {
     Head(Result<HeadInformation, QueryError>),
     Offers(Vec<TradeId>),
     Funds(FundsReply),
+    InventoryUnavailable(QueryError),
 }
 
 pub(crate) struct MenuReply {
@@ -78,7 +80,7 @@ impl Application {
         credential: Option<&str>,
         input: Option<&str>,
     ) -> Result<MenuReply, ApplicationError> {
-        let session = self
+        let mut session = self
             .identities
             .resolve_menu(context, credential, input)
             .map_err(ApplicationError::Identity)?;
@@ -95,21 +97,58 @@ impl Application {
                 let result = self.funds(&address).await;
                 MenuContent::Funds(FundsReply { address, result })
             }
-            MenuDecision::ShowMenu | MenuDecision::RejectInput | MenuDecision::ConnectAddress => {
-                MenuContent::None
+            MenuDecision::CreateOffer(participant) => {
+                let load = self
+                    .identities
+                    .guard_inventory_load(context, &session.token);
+                // Recheck session lifetime immediately before starting an external query.
+                let address = self
+                    .identities
+                    .verified_address(context, &session.token)
+                    .map_err(ApplicationError::Identity)?;
+                debug_assert_eq!(address, participant.address);
+                let result = self.offer_inventory(participant.clone()).await;
+                let (inventory, content) = match result {
+                    Ok(inventory) => (Some(inventory), MenuContent::None),
+                    Err(error) => (None, MenuContent::InventoryUnavailable(error)),
+                };
+                session.menu = load.finish(inventory).map_err(ApplicationError::Identity)?;
+                content
             }
+            MenuDecision::ShowMenu
+            | MenuDecision::RejectInput
+            | MenuDecision::ConnectAddress
+            | MenuDecision::BackToMainMenu => MenuContent::None,
         };
         Ok(MenuReply { session, content })
     }
 
     async fn funds(&self, address: &str) -> Result<HeadFunds, QueryError> {
+        let head = self.open_head().await?;
+        let filter = UtxoFilter::new(Some(address), None)?;
+        let outputs = self.client.utxos(&filter).await?;
+        Ok(HeadFunds { head, outputs })
+    }
+
+    async fn open_head(&self) -> Result<HeadInformation, QueryError> {
         let head = self.client.head().await?;
         if head.state != HeadStateKind::Open {
             return Err(QueryError::HeadNotOpen(format!("{:?}", head.state)));
         }
-        let filter = UtxoFilter::new(Some(address), None)?;
-        let outputs = self.client.utxos(&filter).await?;
-        Ok(HeadFunds { head, outputs })
+        Ok(head)
+    }
+
+    async fn offer_inventory(
+        &self,
+        owner: VerifiedParticipant,
+    ) -> Result<OfferInventory, QueryError> {
+        let head = self.open_head().await?;
+        let head_id = head.head_id.ok_or_else(|| {
+            QueryError::InvalidResponse("head is open but missing head_id".to_string())
+        })?;
+        let filter = UtxoFilter::new(Some(&owner.address), None)?;
+        let balances = self.client.asset_balances(&filter).await?;
+        Ok(OfferInventory::new(owner, head_id, balances))
     }
 }
 
