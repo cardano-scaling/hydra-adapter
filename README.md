@@ -81,9 +81,10 @@ Start your preferred AI agent and send this prompt:
 Read and follow https://github.com/cardano-scaling/hydra-adapter/blob/main/docs/agent-start.md.
 ```
 
-The [startup instructions](docs/agent-start.md) load the skill. Include your
-adapter URL in the prompt or the agent will ask for it. For a local service,
-use `http://127.0.0.1:8080`. No local checkout, skill
+The [startup instructions](docs/agent-start.md) load the skill and connect to
+the demo adapter by default. See its [Agent Card](https://13.37.150.125/.well-known/agent-card.json)
+for supported skills. To use a different adapter, include its URL in your prompt.
+For a local service, use `http://127.0.0.1:8080`. No local checkout, skill
 installation or MCP server is required. The agent needs HTTP tools and network
 access to GitHub and the adapter.
 
