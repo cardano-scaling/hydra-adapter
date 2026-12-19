@@ -54,7 +54,7 @@ impl Adapter {
         network: Network,
     ) -> Result<Self, String> {
         let endpoint = ServiceEndpoint::parse(endpoint_url)?;
-        let identities = IdentitySessions::new(endpoint.base_url(), network)?;
+        let identities = IdentitySessions::new(&endpoint, network);
         Ok(Self {
             client,
             endpoint,
@@ -161,15 +161,18 @@ pub fn router_with_signing(
 }
 
 async fn agent_boundary(request: Request, next: Next) -> Response {
-    let path = request.uri().path();
-    let allowed = match path {
-        "/.well-known/agent-card.json" => "GET, HEAD",
-        "/message:send" => "POST",
+    let discovery = match request.uri().path() {
+        "/.well-known/agent-card.json" => true,
+        "/message:send" => false,
         _ => return error_response(StatusCode::NOT_FOUND, "not_found", "route not found"),
     };
-    let method_allowed = match path {
-        "/.well-known/agent-card.json" => matches!(*request.method(), Method::GET | Method::HEAD),
-        _ => request.method() == Method::POST,
+    let (method_allowed, allowed) = if discovery {
+        (
+            matches!(*request.method(), Method::GET | Method::HEAD),
+            "GET, HEAD",
+        )
+    } else {
+        (request.method() == Method::POST, "POST")
     };
     if !method_allowed {
         let mut response = error_response(
@@ -189,7 +192,6 @@ async fn agent_boundary(request: Request, next: Next) -> Response {
             "query parameters are not supported; use A2A headers and message data",
         );
     }
-    let discovery = path == "/.well-known/agent-card.json";
     let mut response = next.run(request).await;
     if !discovery {
         response

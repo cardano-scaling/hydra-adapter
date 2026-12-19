@@ -19,59 +19,28 @@ pub(crate) struct MenuEntry<Action> {
     pub availability: Availability,
 }
 
-pub(crate) struct MenuItem<Action> {
-    number: usize,
-    entry: MenuEntry<Action>,
-}
-
-impl<Action> MenuItem<Action> {
-    pub(crate) fn number(&self) -> usize {
-        self.number
-    }
-
-    pub(crate) fn description(&self) -> &str {
-        &self.entry.description
-    }
-
-    pub(crate) fn availability(&self) -> Availability {
-        self.entry.availability
-    }
-}
-
 pub(crate) struct Menu<Action> {
-    prompt: String,
-    items: Vec<MenuItem<Action>>,
+    pub prompt: &'static str,
+    // Hidden slots keep their numbers when the participant verifies an address.
+    entries: Vec<Option<MenuEntry<Action>>>,
 }
 
 impl<Action> Menu<Action> {
-    /// Order assigns one-based numbers. A hidden slot retains its number so
-    /// later choices do not change when session-dependent options disappear.
     pub(crate) fn new(
-        prompt: impl Into<String>,
+        prompt: &'static str,
         entries: impl IntoIterator<Item = Option<MenuEntry<Action>>>,
     ) -> Self {
-        let items = entries
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                entry.map(|entry| MenuItem {
-                    number: index + 1,
-                    entry,
-                })
-            })
-            .collect();
         Self {
-            prompt: prompt.into(),
-            items,
+            prompt,
+            entries: entries.into_iter().collect(),
         }
     }
 
-    pub(crate) fn prompt(&self) -> &str {
-        &self.prompt
-    }
-
-    pub(crate) fn items(&self) -> impl Iterator<Item = &MenuItem<Action>> {
-        self.items.iter()
+    pub(crate) fn items(&self) -> impl Iterator<Item = (usize, &MenuEntry<Action>)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((index + 1, entry.as_ref()?)))
     }
 
     pub(crate) fn resolve(&self, input: &str) -> Option<&Action> {
@@ -83,10 +52,8 @@ impl<Action> Menu<Action> {
             return None;
         }
         let number = input.parse::<usize>().ok()?;
-        self.items
-            .iter()
-            .find(|item| item.number == number && item.availability().is_available())
-            .map(|item| &item.entry.action)
+        let entry = self.entries.get(number.checked_sub(1)?)?.as_ref()?;
+        entry.availability.is_available().then_some(&entry.action)
     }
 }
 
@@ -95,14 +62,8 @@ mod tests {
     use super::*;
     use crate::{
         cardano::AssetId,
-        conversation::{UserAction, main_menu},
+        conversation::{AssetAction, UserAction, main_menu},
     };
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum AssetAction {
-        Select(AssetId),
-        Back,
-    }
 
     #[test]
     fn independent_menus_resolve_numbers_to_their_own_action_types() {
@@ -129,7 +90,7 @@ mod tests {
             ],
         );
 
-        assert_eq!(asset_menu.prompt(), "Choose an asset:");
+        assert_eq!(asset_menu.prompt, "Choose an asset:");
         assert_eq!(asset_menu.resolve("1"), Some(&AssetAction::Select(first)));
         assert_eq!(asset_menu.resolve("2"), Some(&AssetAction::Select(second)));
         assert_eq!(asset_menu.resolve("3"), Some(&AssetAction::Back));

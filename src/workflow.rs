@@ -103,29 +103,21 @@ impl Trade {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(transparent)]
-pub(crate) struct ParticipantId {
-    value: uuid::Uuid,
-}
+pub(crate) struct ParticipantId(uuid::Uuid);
 
 impl ParticipantId {
     pub(crate) fn new() -> Self {
-        Self {
-            value: uuid::Uuid::new_v4(),
-        }
+        Self(uuid::Uuid::new_v4())
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(transparent)]
-pub(crate) struct TradeId {
-    value: uuid::Uuid,
-}
+pub(crate) struct TradeId(uuid::Uuid);
 
 impl TradeId {
     pub(crate) fn new() -> Self {
-        Self {
-            value: uuid::Uuid::new_v4(),
-        }
+        Self(uuid::Uuid::new_v4())
     }
 }
 
@@ -136,9 +128,7 @@ mod tests {
     #[test]
     fn trade_id_serializes_as_a_uuid_string() {
         let value = "550e8400-e29b-41d4-a716-446655440000";
-        let id = TradeId {
-            value: value.parse().unwrap(),
-        };
+        let id = TradeId(value.parse().unwrap());
 
         assert_eq!(serde_json::to_value(id).unwrap(), serde_json::json!(value));
     }
@@ -354,9 +344,7 @@ mod tests {
 
     #[test]
     fn rejected_transition_preserves_state() {
-        let mut trade = Trade::new(ParticipantId {
-            value: uuid::Uuid::new_v4(),
-        });
+        let mut trade = Trade::new(ParticipantId::new());
 
         let result = trade.transition_to(TradeState::Submitted);
 
@@ -372,9 +360,7 @@ mod tests {
 
     #[test]
     fn valid_transition_updates_state() {
-        let mut trade = Trade::new(ParticipantId {
-            value: uuid::Uuid::new_v4(),
-        });
+        let mut trade = Trade::new(ParticipantId::new());
 
         let result = trade.transition_to(TradeState::Agreed);
 

@@ -1,10 +1,9 @@
 use super::{OwnershipChallenge, ParticipantAddress};
-use crate::cardano::proof::OwnershipProof;
-use crate::conversation::{ActiveMenu, ConversationState};
-use crate::offer::OfferInventory;
 use crate::{
+    cardano::proof::OwnershipProof,
     config::{Network, ServiceEndpoint},
-    conversation::{MenuDecision, MenuInput, decide},
+    conversation::{ActiveMenu, ConversationState, MenuDecision},
+    offer::OfferInventory,
     workflow::ParticipantId,
 };
 use serde::Serialize;
@@ -55,20 +54,24 @@ pub(crate) struct MenuSession {
     pub verification: Option<VerificationLink>,
 }
 
-pub(crate) struct VerificationView {
-    pub participant_id: ParticipantId,
-    pub network: Network,
-    pub expires_at: u64,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VerificationView {
+    participant_id: ParticipantId,
+    network: Network,
+    expires_at: u64,
 }
 
-pub(crate) struct ChallengeView {
-    pub participant_id: ParticipantId,
-    pub network: Network,
-    pub address: String,
-    pub address_hex: String,
-    pub payment_key_hash: String,
-    pub payload_hex: String,
-    pub expires_at: u64,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ChallengeView {
+    participant_id: ParticipantId,
+    network: Network,
+    address: String,
+    address_hex: String,
+    payment_key_hash: String,
+    payload_hex: String,
+    expires_at: u64,
 }
 
 #[derive(Clone)]
@@ -152,13 +155,12 @@ pub(crate) enum IdentityError {
 }
 
 impl IdentitySessions {
-    pub(crate) fn new(endpoint: &str, network: Network) -> Result<Self, String> {
-        let endpoint = ServiceEndpoint::parse(endpoint)?;
-        Ok(Self {
+    pub(crate) fn new(endpoint: &ServiceEndpoint, network: Network) -> Self {
+        Self {
             sessions: Arc::default(),
             origin: endpoint.origin().to_owned(),
             network,
-        })
+        }
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, HashMap<String, Session>>, IdentityError> {
@@ -217,11 +219,7 @@ impl IdentitySessions {
             }),
             _ => None,
         };
-        let mut menu = session.state.active_menu(verified.is_some());
-        let decision = decide(MenuInput::parse(input, &menu), verified.clone());
-
-        session.state.transition(&decision);
-        menu = session.state.active_menu(verified.is_some());
+        let (decision, menu) = session.state.handle(input, verified.as_ref());
 
         let verification = if matches!(decision, MenuDecision::ConnectAddress) {
             let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);

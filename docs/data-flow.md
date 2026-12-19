@@ -43,7 +43,7 @@ sequenceDiagram
     Client->>Ledger: Decode complete UTxO response, then filter by address
     Ledger-->>Client: Typed UtxoInformation
     Client-->>App: Typed UtxoInformation
-    App-->>API: MenuReply containing FundsReply
+    App-->>API: MenuReply containing MenuContent::Funds
     API-->>User: A2A JSON with menu and address/l1/l2 funds
 ```
 
@@ -164,5 +164,5 @@ Prepared L1 signing uses the same signature collection, then posts to Hydra's
 it does not use the L2 confirmation observer shown above.
 
 For shutdown behavior and source-file navigation, see the
-[architecture guide](architecture.md). Offer creation and trade settlement are
-not shown because those menu actions are not yet implemented.
+[architecture guide](architecture.md). Choice 8 displays the asset inventory.
+Publishing and settling an offer are still pending.

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     HydraClient,
-    browser_http::{boundary, file},
+    browser_http::{boundary, file, shared_asset},
 };
 use axum::{
     Json, Router,
@@ -55,36 +55,11 @@ async fn asset(
 ) -> Result<Response, SigningError> {
     state.session.view(&token)?;
     match asset.as_str() {
-        "license.txt" => Ok(file(
-            "text/plain; charset=utf-8",
-            include_bytes!("../../web/dist/license.txt"),
-        )),
         "app.js" => Ok(file(
             "text/javascript",
             include_bytes!("../../web/dist/app.js"),
         )),
-        "api.js" => Ok(file(
-            "text/javascript",
-            include_bytes!("../../web/dist/api.js"),
-        )),
-        "signer.js" => Ok(file(
-            "text/javascript",
-            include_bytes!("../../web/dist/signer.js"),
-        )),
-        "worker.js" => Ok(file(
-            "text/javascript",
-            include_bytes!("../../web/dist/worker.js"),
-        )),
-        "csl.js" => Ok(file(
-            "text/javascript",
-            include_bytes!("../../web/dist/csl.js"),
-        )),
-        "csl.wasm" => Ok(file(
-            "application/wasm",
-            include_bytes!("../../web/dist/csl.wasm"),
-        )),
-        "style.css" => Ok(file("text/css", include_bytes!("../../web/dist/style.css"))),
-        _ => Err(SigningError::Missing),
+        _ => shared_asset(&asset).ok_or(SigningError::Missing),
     }
 }
 

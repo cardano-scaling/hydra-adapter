@@ -472,7 +472,6 @@ fn submission_outcome_finishes_only_a_submitting_session() {
 
     state.finish(Outcome::L2(outcome.clone()));
     assert_eq!(state.phase, Phase::AwaitingSignatures);
-    assert!(state.outcome.is_none());
 
     assert!(
         state
@@ -488,13 +487,9 @@ fn submission_outcome_finishes_only_a_submitting_session() {
     assert_eq!(state.phase, Phase::Submitting);
 
     state.finish(Outcome::L2(outcome.clone()));
-    assert_eq!(state.phase, Phase::Finished);
+    assert_eq!(state.phase, Phase::Finished(Outcome::L2(outcome.clone())));
     state.finish(Outcome::Interrupted);
-    assert_eq!(state.phase, Phase::Finished);
-    match &state.outcome {
-        Some(Outcome::L2(actual)) => assert_eq!(actual, &outcome),
-        _ => panic!("expected the original submission outcome"),
-    }
+    assert_eq!(state.phase, Phase::Finished(Outcome::L2(outcome)));
 }
 
 #[tokio::test]

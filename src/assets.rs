@@ -11,17 +11,7 @@ pub(crate) enum BalanceError {
 pub(crate) struct AssetBalances(BTreeMap<AssetId, u128>);
 
 impl AssetBalances {
-    pub(crate) fn from_entries(
-        entries: impl IntoIterator<Item = (AssetId, u128)>,
-    ) -> Result<Self, BalanceError> {
-        let mut balances = Self::default();
-        for (asset, quantity) in entries {
-            balances.add(asset, quantity)?;
-        }
-        Ok(balances)
-    }
-
-    fn add(&mut self, asset: AssetId, quantity: u128) -> Result<(), BalanceError> {
+    pub(crate) fn add(&mut self, asset: AssetId, quantity: u128) -> Result<(), BalanceError> {
         let balance = self.0.entry(asset).or_default();
         *balance = balance
             .checked_add(quantity)

@@ -18,23 +18,6 @@ use futures_util::{StreamExt, stream::BoxStream};
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
-struct HydraAgent {
-    application: Application,
-}
-
-impl HydraAgent {
-    fn new(
-        client: HydraClient,
-        signing: Option<crate::signing::SigningSession>,
-        trade_store: Arc<Mutex<TradeStore>>,
-        identities: IdentitySessions,
-    ) -> Self {
-        Self {
-            application: Application::new(client, signing, trade_store, identities),
-        }
-    }
-}
-
 #[derive(serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum AgentRequest {
@@ -47,12 +30,12 @@ enum AgentRequest {
     },
 }
 
-impl AgentExecutor for HydraAgent {
+impl AgentExecutor for Application {
     fn execute(
         &self,
         ctx: ExecutorContext,
     ) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
-        let application = self.application.clone();
+        let application = self.clone();
         futures_util::stream::once(async move {
             let message = ctx
                 .message
@@ -61,26 +44,25 @@ impl AgentExecutor for HydraAgent {
             let data = match request {
                 AgentRequest::SigningStatus {} => {
                     serde_json::to_value(application.signing_status().map_err(application_error)?)
-                        .map_err(|error| A2AError::internal(error.to_string()))?
                 }
                 AgentRequest::HeadState {} => serde_json::to_value(
                     application
                         .head()
                         .await
                         .map_err(|error| A2AError::internal(error.to_string()))?,
-                )
-                .map_err(|error| A2AError::internal(error.to_string()))?,
+                ),
                 AgentRequest::Menu {
                     input,
                     session_token,
-                } => serde_json::to_value(presentation::menu(
-                    &application
+                } => {
+                    let reply = application
                         .menu(&ctx.context_id, session_token.as_deref(), input.as_deref())
                         .await
-                        .map_err(application_error)?,
-                ))
-                .map_err(|error| A2AError::internal(error.to_string()))?,
-            };
+                        .map_err(application_error)?;
+                    serde_json::to_value(presentation::menu(&reply))
+                }
+            }
+            .map_err(|error| A2AError::internal(error.to_string()))?;
             let mut reply = a2a::Message::new(a2a::Role::Agent, vec![a2a::Part::data(data)]);
             reply.context_id = Some(ctx.context_id);
             Ok(StreamResponse::Message(reply))
@@ -179,7 +161,7 @@ pub(crate) fn request_router(
     trade_store: Arc<Mutex<TradeStore>>,
     identities: IdentitySessions,
 ) -> axum::Router {
-    let executor = HydraAgent::new(client, signing, trade_store, identities);
+    let executor = Application::new(client, signing, trade_store, identities);
     let task_store = InMemoryTaskStore::new();
     let handler = Arc::new(
         DefaultRequestHandler::new(executor, task_store)

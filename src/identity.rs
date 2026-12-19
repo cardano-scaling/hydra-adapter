@@ -3,13 +3,12 @@ use std::time::Instant;
 use crate::cardano::address::ParticipantAddress;
 use crate::workflow::ParticipantId;
 
-pub(crate) mod presentation;
 mod sessions;
 mod web;
 
 pub(crate) use sessions::{
-    ChallengeView, IdentityError, IdentitySessions, IdentityView, MenuSession, VerificationLink,
-    VerificationView, VerifiedParticipant,
+    IdentityError, IdentitySessions, IdentityView, MenuSession, VerificationLink,
+    VerifiedParticipant,
 };
 
 pub(crate) struct OwnershipChallenge {

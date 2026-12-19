@@ -115,13 +115,32 @@ async fn signing_http_validates_origin_body_and_signature_then_submits_l1_once()
         .as_str()
         .unwrap()
         .to_owned();
-    for asset in ["", "request", "app.js", "csl.js", "csl.wasm", "worker.js"] {
+    for asset in [
+        "",
+        "request",
+        "app.js",
+        "api.js",
+        "signer.js",
+        "csl.js",
+        "csl.wasm",
+        "worker.js",
+        "style.css",
+        "license.txt",
+    ] {
         let response = http.get(format!("{link}{asset}")).send().await.unwrap();
         assert_eq!(response.status(), 200, "{asset}");
         assert_eq!(response.headers()["cache-control"], "no-store");
         assert_eq!(response.headers()["referrer-policy"], "no-referrer");
         assert!(response.headers().contains_key("content-security-policy"));
     }
+    assert_eq!(
+        http.get(format!("{link}identity.js"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     let endpoint = format!("{link}request");
     assert_eq!(
         http.post(&endpoint)

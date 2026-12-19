@@ -19,7 +19,7 @@ pub(crate) enum UserAction {
     CancelTrade,
 }
 
-#[derive(Clone)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AssetAction {
     Select(AssetId),
     Back,
@@ -42,22 +42,20 @@ impl UserAction {
         Self::CancelTrade,
     ];
 
-    fn definition(self, verified: bool) -> Option<(&'static str, Availability)> {
+    fn entry(self, verified: bool) -> Option<MenuEntry<Self>> {
         use Availability::{Available, Todo, Unavailable};
-        Some(match self {
+        let verified_only = if verified {
+            Available
+        } else {
+            Unavailable("Verify an address first")
+        };
+        let (description, availability) = match self {
             Self::ViewHeadStatus => ("View Head status", Available),
             Self::BrowseOffers => ("Browse trade offers", Available),
             Self::ConnectAddress if verified => return None,
             Self::ConnectAddress => ("Connect address", Available),
             Self::CheckAddressStatus => ("Check address status", Available),
-            Self::ViewFunds => (
-                "View my funds",
-                if verified {
-                    Available
-                } else {
-                    Unavailable("Verify an address first")
-                },
-            ),
+            Self::ViewFunds => ("View my funds", verified_only),
             Self::Deposit => (
                 "Deposit from L1",
                 Todo("Find L1 funds and prepare a deposit"),
@@ -66,20 +64,18 @@ impl UserAction {
                 "Withdraw to L1 (decommit)",
                 Todo("Withdraw ADA or tokens with Head participant approval"),
             ),
-            Self::CreateOffer => (
-                "Create an offer",
-                if verified {
-                    Available
-                } else {
-                    Unavailable("Verify an address first")
-                },
-            ),
+            Self::CreateOffer => ("Create an offer", verified_only),
             Self::AcceptOffer => ("Accept an offer", Todo("Join a trade and review its terms")),
             Self::ViewTrades => (
                 "View my trades",
                 Todo("Show your trades and signing progress"),
             ),
             Self::CancelTrade => ("Cancel a trade", Todo("Cancel an eligible trade")),
+        };
+        Some(MenuEntry {
+            action: self,
+            description: description.into(),
+            availability,
         })
     }
 }
@@ -98,18 +94,21 @@ impl ConversationState {
             Self::AssetMenu(inventory) => ActiveMenu::Asset(asset_menu(inventory)),
         }
     }
-    pub(crate) fn transition(&mut self, decision: &MenuDecision) {
-        match (&*self, decision) {
-            (Self::MainMenu, MenuDecision::CreateOffer(_)) => {
-                *self = Self::LoadingInventory;
-            }
-            (Self::AssetMenu(_), MenuDecision::BackToMainMenu) => {
-                *self = Self::MainMenu;
-            }
-            _ => {
-                // No state change for other decisions.
-            }
+
+    pub(crate) fn handle(
+        &mut self,
+        input: Option<&str>,
+        participant: Option<&VerifiedParticipant>,
+    ) -> (MenuDecision, ActiveMenu) {
+        let verified = participant.is_some();
+        let menu = self.active_menu(verified);
+        let decision = menu.decide(input, participant);
+        match decision {
+            MenuDecision::CreateOffer(_) => *self = Self::LoadingInventory,
+            MenuDecision::BackToMainMenu => *self = Self::MainMenu,
+            _ => return (decision, menu),
         }
+        (decision, self.active_menu(verified))
     }
 
     pub(crate) fn inventory_load_failed(&mut self) {
@@ -128,64 +127,26 @@ pub(crate) enum ActiveMenu {
 pub(crate) fn main_menu(verified: bool) -> Menu<UserAction> {
     Menu::new(
         "Select an action:",
-        UserAction::ALL.map(|action| {
-            action
-                .definition(verified)
-                .map(|(description, availability)| MenuEntry {
-                    action,
-                    description: description.into(),
-                    availability,
-                })
-        }),
+        UserAction::ALL.map(|action| action.entry(verified)),
     )
 }
 
 pub(crate) fn asset_menu(inventory: &OfferInventory) -> Menu<AssetAction> {
-    let mut entries = inventory
-        .assets()
-        .iter()
-        .map(|(asset_id, quantity)| {
-            let hex_policy = hex::encode(asset_id.policy());
-            let asset_name = hex::encode(asset_id.name());
-            MenuEntry {
-                action: AssetAction::Select(asset_id.clone()),
-                description: format!("{hex_policy} Name: {asset_name} quantity: {quantity}"),
-                availability: Availability::Available,
-            }
-        })
-        .collect::<Vec<_>>();
-    entries.push(MenuEntry {
+    let entries = inventory.assets().iter().map(|(asset_id, quantity)| {
+        let hex_policy = hex::encode(asset_id.policy());
+        let asset_name = hex::encode(asset_id.name());
+        MenuEntry {
+            action: AssetAction::Select(asset_id.clone()),
+            description: format!("{hex_policy} Name: {asset_name} quantity: {quantity}"),
+            availability: Availability::Available,
+        }
+    });
+    let back = MenuEntry {
         action: AssetAction::Back,
         description: "Back to main menu".into(),
         availability: Availability::Available,
-    });
-    Menu::new("Select an asset:", entries.into_iter().map(Some))
-}
-
-pub(crate) enum MenuInput {
-    Open,
-    Invalid,
-    Action(UserAction),
-    Asset(AssetAction),
-}
-
-impl MenuInput {
-    pub(crate) fn parse(input: Option<&str>, menu: &ActiveMenu) -> Self {
-        match input {
-            None => Self::Open,
-            Some(input) => match menu {
-                ActiveMenu::Main(menu) => menu
-                    .resolve(input)
-                    .copied()
-                    .map_or(Self::Invalid, Self::Action),
-                ActiveMenu::LoadingInventory => Self::Open,
-                ActiveMenu::Asset(menu) => menu
-                    .resolve(input)
-                    .cloned()
-                    .map_or(Self::Invalid, Self::Asset),
-            },
-        }
-    }
+    };
+    Menu::new("Select an asset:", entries.chain([back]).map(Some))
 }
 
 pub(crate) enum MenuDecision {
@@ -199,41 +160,47 @@ pub(crate) enum MenuDecision {
     CreateOffer(VerifiedParticipant),
 }
 
-pub(crate) fn is_available(action: UserAction, verified: bool) -> bool {
-    action
-        .definition(verified)
-        .is_some_and(|(_, availability)| availability.is_available())
-}
+impl ActiveMenu {
+    fn decide(
+        &self,
+        input: Option<&str>,
+        participant: Option<&VerifiedParticipant>,
+    ) -> MenuDecision {
+        let Some(input) = input else {
+            return MenuDecision::ShowMenu;
+        };
+        let action = match self {
+            Self::LoadingInventory => return MenuDecision::ShowMenu,
+            Self::Asset(menu) => {
+                return match menu.resolve(input) {
+                    Some(AssetAction::Back) => MenuDecision::BackToMainMenu,
+                    Some(AssetAction::Select(_)) | None => MenuDecision::RejectInput,
+                };
+            }
+            Self::Main(menu) => menu.resolve(input),
+        };
 
-pub(crate) fn decide(input: MenuInput, participant: Option<VerifiedParticipant>) -> MenuDecision {
-    let action = match input {
-        MenuInput::Open => return MenuDecision::ShowMenu,
-        MenuInput::Invalid => return MenuDecision::RejectInput,
-        MenuInput::Action(action) => action,
-        MenuInput::Asset(AssetAction::Back) => return MenuDecision::BackToMainMenu,
-        MenuInput::Asset(AssetAction::Select(_)) => return MenuDecision::RejectInput,
-    };
-    if !is_available(action, participant.is_some()) {
-        return MenuDecision::RejectInput;
-    }
-    match action {
-        UserAction::ViewHeadStatus => MenuDecision::ViewHeadStatus,
-        UserAction::BrowseOffers => MenuDecision::BrowseOffers,
-        UserAction::ConnectAddress => MenuDecision::ConnectAddress,
-        UserAction::CheckAddressStatus => MenuDecision::ShowMenu,
-        UserAction::ViewFunds => match participant {
-            Some(participant) => MenuDecision::ViewFunds(participant),
-            None => MenuDecision::RejectInput,
-        },
-        UserAction::CreateOffer => match participant {
-            Some(participant) => MenuDecision::CreateOffer(participant),
-            None => MenuDecision::RejectInput,
-        },
-        UserAction::Deposit
-        | UserAction::Withdraw
-        | UserAction::AcceptOffer
-        | UserAction::ViewTrades
-        | UserAction::CancelTrade => MenuDecision::RejectInput,
+        let Some(action) = action else {
+            return MenuDecision::RejectInput;
+        };
+        match action {
+            UserAction::ViewHeadStatus => MenuDecision::ViewHeadStatus,
+            UserAction::BrowseOffers => MenuDecision::BrowseOffers,
+            UserAction::ConnectAddress if participant.is_none() => MenuDecision::ConnectAddress,
+            UserAction::CheckAddressStatus => MenuDecision::ShowMenu,
+            UserAction::ViewFunds => participant
+                .cloned()
+                .map_or(MenuDecision::RejectInput, MenuDecision::ViewFunds),
+            UserAction::CreateOffer => participant
+                .cloned()
+                .map_or(MenuDecision::RejectInput, MenuDecision::CreateOffer),
+            UserAction::ConnectAddress
+            | UserAction::Deposit
+            | UserAction::Withdraw
+            | UserAction::AcceptOffer
+            | UserAction::ViewTrades
+            | UserAction::CancelTrade => MenuDecision::RejectInput,
+        }
     }
 }
 
@@ -250,17 +217,18 @@ mod tests {
         }
     }
 
+    fn choose(input: &str, participant: Option<&VerifiedParticipant>) -> MenuDecision {
+        ConversationState::MainMenu
+            .handle(Some(input), participant)
+            .0
+    }
+
     #[test]
     fn funds_decision_requires_verified_identity_and_preserves_it() {
-        assert!(matches!(
-            decide(MenuInput::Action(UserAction::ViewFunds), None),
-            MenuDecision::RejectInput
-        ));
+        assert!(matches!(choose("5", None), MenuDecision::RejectInput));
         let participant = verified();
         let expected_id = participant.participant_id;
-        let MenuDecision::ViewFunds(authorized) =
-            decide(MenuInput::Action(UserAction::ViewFunds), Some(participant))
-        else {
+        let MenuDecision::ViewFunds(authorized) = choose("5", Some(&participant)) else {
             panic!("verified participant should be allowed to view funds");
         };
         assert_eq!(authorized.participant_id, expected_id);
@@ -269,10 +237,9 @@ mod tests {
 
     #[test]
     fn create_offer_requires_and_preserves_the_verified_participant() {
-        let input = || MenuInput::Action(UserAction::CreateOffer);
-        assert!(matches!(decide(input(), None), MenuDecision::RejectInput));
+        assert!(matches!(choose("8", None), MenuDecision::RejectInput));
         let owner = verified();
-        let MenuDecision::CreateOffer(participant) = decide(input(), Some(owner.clone())) else {
+        let MenuDecision::CreateOffer(participant) = choose("8", Some(&owner)) else {
             panic!("verified participant should be able to choose an asset");
         };
         assert_eq!(participant.participant_id, owner.participant_id);
@@ -284,15 +251,12 @@ mod tests {
     fn unavailable_actions_and_invalid_input_never_become_commands() {
         for participant in [None, Some(verified())] {
             assert!(matches!(
-                decide(MenuInput::Invalid, participant),
+                choose("bad", participant.as_ref()),
                 MenuDecision::RejectInput
             ));
         }
         assert!(matches!(
-            decide(
-                MenuInput::Action(UserAction::ConnectAddress),
-                Some(verified())
-            ),
+            choose("3", Some(&verified())),
             MenuDecision::RejectInput
         ));
     }
@@ -300,7 +264,7 @@ mod tests {
     #[test]
     fn display_eligibility_and_execution_agree_for_all_main_menu_actions() {
         for verified in [false, true] {
-            for (action, guest_allowed, verified_allowed) in [
+            for (index, (action, guest_allowed, verified_allowed)) in [
                 (UserAction::ViewHeadStatus, true, true),
                 (UserAction::BrowseOffers, true, true),
                 (UserAction::ConnectAddress, true, false),
@@ -312,7 +276,11 @@ mod tests {
                 (UserAction::AcceptOffer, false, false),
                 (UserAction::ViewTrades, false, false),
                 (UserAction::CancelTrade, false, false),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let number = (index + 1).to_string();
                 let expected = if verified {
                     verified_allowed
                 } else {
@@ -320,12 +288,12 @@ mod tests {
                 };
                 let participant = verified.then(self::verified);
                 let rejected = matches!(
-                    decide(MenuInput::Action(action), participant),
+                    choose(&number, participant.as_ref()),
                     MenuDecision::RejectInput
                 );
                 assert_eq!(
-                    is_available(action, verified),
-                    expected,
+                    main_menu(verified).resolve(&number),
+                    expected.then_some(&action),
                     "action: {action:?}"
                 );
                 assert_eq!(rejected, !expected, "action: {action:?}");
@@ -357,13 +325,13 @@ mod tests {
         let guest = main_menu(false);
         let verified = main_menu(true);
         assert_eq!(
-            guest.items().map(|item| item.number()).collect::<Vec<_>>(),
+            guest.items().map(|(number, _)| number).collect::<Vec<_>>(),
             (1..=11).collect::<Vec<_>>()
         );
         assert_eq!(
             verified
                 .items()
-                .map(|item| item.number())
+                .map(|(number, _)| number)
                 .collect::<Vec<_>>(),
             vec![1, 2, 4, 5, 6, 7, 8, 9, 10, 11]
         );
@@ -386,12 +354,10 @@ mod tests {
 
         let unnamed = AssetId::new(&[0x11; 28], &[]).unwrap();
         let binary_name = AssetId::new(&[0x11; 28], &[0, 255]).unwrap();
-        let balances = AssetBalances::from_entries([
-            (binary_name.clone(), 7),
-            (unnamed.clone(), u128::from(u64::MAX)),
-            (unnamed.clone(), 1),
-        ])
-        .unwrap();
+        let mut balances = AssetBalances::default();
+        balances.add(binary_name.clone(), 7).unwrap();
+        balances.add(unnamed.clone(), u128::from(u64::MAX)).unwrap();
+        balances.add(unnamed.clone(), 1).unwrap();
         let inventory =
             OfferInventory::new(verified(), "ab".repeat(28).try_into().unwrap(), balances);
         let menu = asset_menu(&inventory);
@@ -401,24 +367,24 @@ mod tests {
         assert_eq!(
             choices
                 .iter()
-                .map(|choice| choice.number())
+                .map(|(number, _)| *number)
                 .collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
         assert!(
             choices
                 .iter()
-                .all(|choice| choice.availability().is_available())
+                .all(|(_, entry)| entry.availability.is_available())
         );
         assert_eq!(
-            choices[0].description(),
+            choices[0].1.description,
             format!("{} Name:  quantity: 18446744073709551616", "11".repeat(28))
         );
         assert_eq!(
-            choices[1].description(),
+            choices[1].1.description,
             format!("{} Name: 00ff quantity: 7", "11".repeat(28))
         );
-        assert_eq!(choices[2].description(), "Back to main menu");
+        assert_eq!(choices[2].1.description, "Back to main menu");
         assert!(matches!(menu.resolve("1"), Some(AssetAction::Select(asset)) if asset == &unnamed));
         assert!(
             matches!(menu.resolve(" 2\n"), Some(AssetAction::Select(asset)) if asset == &binary_name)
@@ -444,8 +410,8 @@ mod tests {
         let choices = menu.items().collect::<Vec<_>>();
 
         assert_eq!(choices.len(), 1);
-        assert_eq!(choices[0].number(), 1);
-        assert_eq!(choices[0].description(), "Back to main menu");
+        assert_eq!(choices[0].0, 1);
+        assert_eq!(choices[0].1.description, "Back to main menu");
         assert!(matches!(menu.resolve("1"), Some(AssetAction::Back)));
         assert!(menu.resolve("2").is_none());
         assert!(inventory.assets().is_empty());

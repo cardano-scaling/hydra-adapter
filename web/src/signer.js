@@ -1,3 +1,13 @@
+export function populateWallets(select) {
+  const wallets = new Map();
+  for (const [id, wallet] of Object.entries(window.cardano ?? {})) {
+    if (typeof wallet?.enable !== 'function') continue;
+    wallets.set(id, wallet);
+    select.append(new Option(wallet.name || id, id));
+  }
+  return wallets;
+}
+
 let initialization;
 
 export function loadCsl() {

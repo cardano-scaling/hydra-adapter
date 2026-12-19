@@ -1,11 +1,11 @@
-import { loadCsl } from './signer.js';
-import { createApi } from './api.js';
+import { loadCsl, populateWallets } from './signer.js';
+import { createApi, postJson } from './api.js';
 const $ = (id) => document.getElementById(id);
-const wallets = new Map();
+let wallets;
 let CSL, request, challenge, connection, worker, expiry;
 let active = true;
 let busy = false;
-const requestJson = createApi(location.href, () =>
+const api = createApi(location.href, () =>
   finish('This verification request has ended. Return to your agent to start again.'),
 );
 
@@ -26,19 +26,6 @@ function finish(text) {
   connection = undefined;
   $('controls').hidden = true;
   message(text);
-}
-
-async function api(path, data) {
-  return requestJson(
-    path,
-    data === undefined
-      ? undefined
-      : {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
-        },
-  );
 }
 
 function invalidate() {
@@ -152,7 +139,8 @@ $('address').oninput = invalidate;
 $('prepare').onclick = () =>
   run(async () => {
     invalidate();
-    challenge = await api('challenge', { address: $('address').value.trim() });
+    const address = $('address').value.trim();
+    challenge = await api('challenge', postJson({ address }));
     if (!active) return;
     const payload = Uint8Array.from(challenge.payloadHex.match(/../g), (pair) =>
       parseInt(pair, 16),
@@ -185,7 +173,7 @@ async function prove(action) {
     try {
       const proof = await action();
       if (!active) return;
-      await api('proof', proof);
+      await api('proof', postJson(proof));
       finish(
         'Address verified. This page is now inactive. Return to your agent to check address status.',
       );
@@ -237,7 +225,7 @@ $('file-sign').onclick = () =>
 
 $('cancel').onclick = async () => {
   try {
-    await api('cancel', {});
+    await api('cancel', postJson({}));
     finish('Verification cancelled. Return to your agent to start again.');
   } catch (error) {
     if (active) message(error.message);
@@ -257,14 +245,7 @@ try {
   $('network').textContent = request.network;
   $('participant').textContent = request.participantId;
   $('expiry').textContent = new Date(request.expiresAt * 1000).toLocaleString();
-  for (const [id, wallet] of Object.entries(window.cardano ?? {})) {
-    if (typeof wallet?.enable !== 'function') continue;
-    wallets.set(id, wallet);
-    const option = document.createElement('option');
-    option.value = id;
-    option.textContent = wallet.name || id;
-    $('wallet').append(option);
-  }
+  wallets = populateWallets($('wallet'));
   $('connect').disabled = wallets.size === 0;
   $('wallet-help').hidden = wallets.size > 0;
   $('controls').hidden = false;

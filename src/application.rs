@@ -30,16 +30,14 @@ pub(crate) struct HeadFunds {
     pub outputs: UtxoInformation,
 }
 
-pub(crate) struct FundsReply {
-    pub address: String,
-    pub result: Result<HeadFunds, QueryError>,
-}
-
 pub(crate) enum MenuContent {
     None,
     Head(Result<HeadInformation, QueryError>),
     Offers(Vec<TradeId>),
-    Funds(FundsReply),
+    Funds {
+        address: String,
+        result: Result<HeadFunds, QueryError>,
+    },
     InventoryUnavailable(QueryError),
 }
 
@@ -95,7 +93,7 @@ impl Application {
                     .map_err(ApplicationError::Identity)?;
                 debug_assert_eq!(address, participant.address);
                 let result = self.funds(&address).await;
-                MenuContent::Funds(FundsReply { address, result })
+                MenuContent::Funds { address, result }
             }
             MenuDecision::CreateOffer(participant) => {
                 let load = self
@@ -213,10 +211,9 @@ mod tests {
         let store = Arc::new(Mutex::new(TradeStore::default()));
         let id = store.lock().unwrap().create_trade(seller);
         let identities = crate::identity::IdentitySessions::new(
-            "http://localhost:8080",
+            &crate::config::ServiceEndpoint::parse("http://localhost:8080").unwrap(),
             crate::signing::SigningNetwork::Preview,
-        )
-        .unwrap();
+        );
         let first = Application::new(client.clone(), None, Arc::clone(&store), identities.clone());
         let second = Application::new(client.clone(), None, Arc::clone(&store), identities.clone());
 

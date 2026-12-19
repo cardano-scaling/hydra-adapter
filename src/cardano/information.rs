@@ -1,6 +1,6 @@
 //! Cardano output filters, protocol parameters and their existing wire presentation.
 use super::{AssetBalances, AssetError, AssetId};
-use super::{Utxo, Value};
+use super::{LedgerTxOut, Utxo, Value};
 use crate::{QueryError, assets::BalanceError};
 use pallas_addresses::Address;
 use serde::Serialize;
@@ -48,15 +48,16 @@ impl UtxoFilter {
         Ok(Self { address, asset })
     }
 
-    fn matches_address(&self, address: &[u8]) -> bool {
-        self.address
-            .as_ref()
-            .is_none_or(|expected| expected == address)
-    }
-
-    fn matches_value(&self, value: &Value) -> bool {
+    fn matches(&self, output: &LedgerTxOut<'_>) -> bool {
+        if self
+            .address
+            .as_deref()
+            .is_some_and(|address| address != output.address.as_slice())
+        {
+            return false;
+        }
         self.asset.as_ref().is_none_or(|expected| {
-            let Value::Multiasset(_, policies) = value else {
+            let Value::Multiasset(_, policies) = &output.value else {
                 return false;
             };
             policies.iter().any(|(policy, names)| {
@@ -108,20 +109,19 @@ impl UtxoInformation {
             let output = &typed[&input].output;
             let address = Address::from_bytes(output.address.as_slice())
                 .map_err(|e| QueryError::InvalidResponse(e.to_string()))?;
-            if !filter.matches_address(output.address.as_slice())
-                || !filter.matches_value(&output.value)
-            {
+            if !filter.matches(output) {
                 continue;
             }
             let lovelace = match &output.value {
                 Value::Coin(coin) | Value::Multiasset(coin, _) => *coin,
             };
-            let assets = render_asset_balances(value_balances(&output.value)?);
+            let mut balances = AssetBalances::default();
+            add_assets(&mut balances, &output.value)?;
             utxos.push(OutputInformation {
                 tx_in: key.clone(),
                 address: address.to_string(),
                 lovelace: lovelace.to_string(),
-                assets,
+                assets: render_asset_balances(balances),
                 datum: exact_numbers(raw.get("datum").cloned().unwrap_or(Json::Null)),
                 datum_hash: raw.get("datumhash").cloned().unwrap_or(Json::Null),
                 inline_datum: exact_numbers(raw.get("inlineDatum").cloned().unwrap_or(Json::Null)),
@@ -134,41 +134,32 @@ impl UtxoInformation {
     }
 }
 
-fn value_balances(value: &Value) -> Result<AssetBalances, QueryError> {
+fn add_assets(balances: &mut AssetBalances, value: &Value) -> Result<(), QueryError> {
     let Value::Multiasset(_, policies) = value else {
-        return Ok(AssetBalances::default());
+        return Ok(());
     };
-    let entries = policies
-        .iter()
-        .flat_map(|(policy, names)| {
-            names
-                .iter()
-                .map(move |(name, quantity)| (policy, name, quantity))
-        })
-        .map(|(policy, name, quantity)| {
-            let asset = AssetId::new(policy.as_ref(), name.as_slice())?;
-            Ok((asset, u128::from(u64::from(quantity))))
-        })
-        .collect::<Result<Vec<_>, AssetError>>()
-        .map_err(invalid_asset)?;
-    AssetBalances::from_entries(entries).map_err(invalid_balance)
+    for (policy, names) in policies {
+        for (name, quantity) in names {
+            let asset = AssetId::new(policy.as_ref(), name.as_slice()).map_err(invalid_asset)?;
+            balances
+                .add(asset, u128::from(u64::from(quantity)))
+                .map_err(invalid_balance)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn utxo_asset_balances(
     json: Json,
     filter: &UtxoFilter,
 ) -> Result<AssetBalances, QueryError> {
-    let outputs = decode_utxo(&json)?;
-    let mut entries = Vec::new();
-    for item in outputs.into_values() {
-        if !filter.matches_address(item.output.address.as_slice())
-            || !filter.matches_value(&item.output.value)
-        {
-            continue;
+    let mut balances = AssetBalances::default();
+    for item in decode_utxo(&json)?.into_values() {
+        if filter.matches(&item.output) {
+            add_assets(&mut balances, &item.output.value)?;
         }
-        entries.extend(value_balances(&item.output.value)?.into_entries());
     }
-    AssetBalances::from_entries(entries).map_err(invalid_balance)
+    Ok(balances)
 }
 
 fn render_asset_balances(balances: AssetBalances) -> Vec<AssetAmount> {
@@ -422,29 +413,21 @@ mod tests {
 
     // Exercise the same fixture cases against typed balance rules. Decimal/hex
     // parsing here constructs test inputs; live queries aggregate ledger values.
-    trait FixtureBalances {
-        fn asset_balances(&self) -> Result<Vec<AssetAmount>, QueryError>;
-    }
-
-    impl FixtureBalances for UtxoInformation {
+    impl UtxoInformation {
         fn asset_balances(&self) -> Result<Vec<AssetAmount>, QueryError> {
-            let entries = self
-                .utxos
-                .iter()
-                .flat_map(|output| &output.assets)
-                .map(|asset| {
-                    let policy = hex::decode(&asset.policy_id)
-                        .map_err(|_| QueryError::InvalidResponse("invalid asset policy".into()))?;
-                    let name = hex::decode(&asset.asset_name)
-                        .map_err(|_| QueryError::InvalidResponse("invalid asset name".into()))?;
-                    let identity = AssetId::new(&policy, &name).map_err(invalid_asset)?;
-                    let quantity = asset.quantity.parse().map_err(|_| {
-                        QueryError::InvalidResponse("invalid asset quantity".into())
-                    })?;
-                    Ok((identity, quantity))
-                })
-                .collect::<Result<Vec<_>, QueryError>>()?;
-            let balances = AssetBalances::from_entries(entries).map_err(invalid_balance)?;
+            let mut balances = AssetBalances::default();
+            for asset in self.utxos.iter().flat_map(|output| &output.assets) {
+                let policy = hex::decode(&asset.policy_id)
+                    .map_err(|_| QueryError::InvalidResponse("invalid asset policy".into()))?;
+                let name = hex::decode(&asset.asset_name)
+                    .map_err(|_| QueryError::InvalidResponse("invalid asset name".into()))?;
+                let identity = AssetId::new(&policy, &name).map_err(invalid_asset)?;
+                let quantity = asset
+                    .quantity
+                    .parse()
+                    .map_err(|_| QueryError::InvalidResponse("invalid asset quantity".into()))?;
+                balances.add(identity, quantity).map_err(invalid_balance)?;
+            }
             Ok(render_asset_balances(balances))
         }
     }

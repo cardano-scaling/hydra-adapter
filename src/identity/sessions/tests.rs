@@ -1,20 +1,10 @@
 use super::*;
+use crate::agent_api::menu_session_for_test;
 use crate::config::Network as SigningNetwork;
-use crate::{agent_api::menu_session_for_test, identity::presentation};
 use serde_json::Value;
 
 // Preserve wire-contract assertions while exercising typed session operations.
-trait SessionTestResponses {
-    fn menu(
-        &self,
-        context: &str,
-        credential: Option<&str>,
-        input: Option<&str>,
-    ) -> Result<Value, IdentityError>;
-    fn challenge(&self, token: &str, address: &str) -> Result<Value, IdentityError>;
-}
-
-impl SessionTestResponses for IdentitySessions {
+impl IdentitySessions {
     fn menu(
         &self,
         context: &str,
@@ -27,7 +17,7 @@ impl SessionTestResponses for IdentitySessions {
 
     fn challenge(&self, token: &str, address: &str) -> Result<Value, IdentityError> {
         self.prepare_challenge(token, address)
-            .map(presentation::challenge)
+            .map(|view| serde_json::to_value(view).expect("serialize challenge"))
     }
 }
 
@@ -39,7 +29,10 @@ use pallas_addresses::{Network, ShelleyAddress, ShelleyDelegationPart, ShelleyPa
 use pallas_crypto::{hash::Hasher, key::ed25519::SecretKey};
 
 fn setup() -> IdentitySessions {
-    IdentitySessions::new("http://localhost:8080", SigningNetwork::Preview).unwrap()
+    IdentitySessions::new(
+        &ServiceEndpoint::parse("http://localhost:8080").unwrap(),
+        SigningNetwork::Preview,
+    )
 }
 
 fn begin(sessions: &IdentitySessions, context: &str) -> (String, String) {
@@ -341,9 +334,9 @@ fn concurrent_valid_proofs_succeed_only_once() {
 
 #[test]
 fn rejects_wrong_networks_and_insecure_service_urls() {
-    assert!(IdentitySessions::new("http://example.com", SigningNetwork::Preview).is_err());
-    assert!(IdentitySessions::new("https://example.com/path", SigningNetwork::Preview).is_err());
-    assert!(IdentitySessions::new("https://example.com", SigningNetwork::Preview).is_ok());
+    assert!(ServiceEndpoint::parse("http://example.com").is_err());
+    assert!(ServiceEndpoint::parse("https://example.com/path").is_err());
+    assert!(ServiceEndpoint::parse("https://example.com").is_ok());
     let sessions = setup();
     let (_, browser) = begin(&sessions, "context");
     let address = ShelleyAddress::new(

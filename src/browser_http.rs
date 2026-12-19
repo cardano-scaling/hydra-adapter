@@ -55,3 +55,20 @@ pub(crate) async fn boundary(
 pub(crate) fn file(content_type: &'static str, bytes: &'static [u8]) -> Response {
     ([(header::CONTENT_TYPE, content_type)], Body::from(bytes)).into_response()
 }
+
+/// Both routes check their own token before serving these shared files.
+pub(crate) fn shared_asset(name: &str) -> Option<Response> {
+    Some(match name {
+        "api.js" => file("text/javascript", include_bytes!("../web/dist/api.js")),
+        "signer.js" => file("text/javascript", include_bytes!("../web/dist/signer.js")),
+        "worker.js" => file("text/javascript", include_bytes!("../web/dist/worker.js")),
+        "csl.js" => file("text/javascript", include_bytes!("../web/dist/csl.js")),
+        "csl.wasm" => file("application/wasm", include_bytes!("../web/dist/csl.wasm")),
+        "style.css" => file("text/css", include_bytes!("../web/dist/style.css")),
+        "license.txt" => file(
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/dist/license.txt"),
+        ),
+        _ => return None,
+    })
+}

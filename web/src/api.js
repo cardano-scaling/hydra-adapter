@@ -12,3 +12,11 @@ export function createApi(baseUrl, onEnded, fetchRequest = fetch) {
     return data;
   };
 }
+
+export function postJson(data) {
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  };
+}

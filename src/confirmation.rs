@@ -63,13 +63,34 @@ struct TransactionReference {
 }
 
 impl ConfirmationEvent {
-    fn confirmed_snapshot(&self, expected_head: HeadId, expected_tx: TxId) -> Option<u64> {
+    fn transaction_update(
+        &self,
+        expected_head: HeadId,
+        expected_tx: TxId,
+    ) -> Option<TransactionUpdate> {
         match self {
             Self::SnapshotConfirmed { head_id, snapshot }
                 if *head_id == expected_head
                     && snapshot.confirmed.iter().any(|tx| tx.tx_id == expected_tx) =>
             {
-                Some(snapshot.number)
+                Some(TransactionUpdate::Confirmed {
+                    snapshot_number: snapshot.number,
+                })
+            }
+            Self::TxValid {
+                head_id,
+                transaction_id,
+            } if *head_id == expected_head && *transaction_id == expected_tx => {
+                Some(TransactionUpdate::Accepted)
+            }
+            Self::TxInvalid {
+                head_id,
+                transaction,
+                validation_error,
+            } if *head_id == expected_head && transaction.tx_id == expected_tx => {
+                Some(TransactionUpdate::Invalid {
+                    reason: validation_error.reason.clone(),
+                })
             }
             _ => None,
         }
@@ -82,33 +103,6 @@ impl ConfirmationEvent {
                 hydra_head_id,
             } => *head_status == GreetingHeadStatus::Open && *hydra_head_id == Some(expected_head),
             _ => false,
-        }
-    }
-
-    fn accepts_transaction(&self, expected_head: HeadId, expected_tx: TxId) -> bool {
-        match self {
-            Self::TxValid {
-                head_id,
-                transaction_id,
-            } => *head_id == expected_head && *transaction_id == expected_tx,
-            _ => false,
-        }
-    }
-
-    fn invalidity_reason(&self, expected_head: HeadId, expected_tx: TxId) -> Option<&str> {
-        match self {
-            Self::TxInvalid {
-                head_id,
-                transaction,
-                validation_error,
-            } => {
-                if *head_id == expected_head && transaction.tx_id == expected_tx {
-                    Some(validation_error.reason.as_str())
-                } else {
-                    None
-                }
-            }
-            _ => None,
         }
     }
 }
@@ -171,10 +165,8 @@ impl ConfirmationObserver {
         )
         .await;
         match result {
-            Ok(connection_result) => match connection_result {
-                Ok((socket, _)) => Ok(Self { socket }),
-                Err(_) => Err(QueryError::Unavailable),
-            },
+            Ok(Ok((socket, _))) => Ok(Self { socket }),
+            Ok(Err(_)) => Err(QueryError::Unavailable),
             Err(_) => Err(QueryError::Timeout),
         }
     }
@@ -218,7 +210,7 @@ impl ConfirmationObserver {
         expected_head: HeadId,
         ready_timeout: Duration,
     ) -> Result<(), QueryError> {
-        let result = timeout(ready_timeout, async {
+        timeout(ready_timeout, async {
             loop {
                 let event = self.next_event().await?;
                 if event.is_ready_greeting(expected_head) {
@@ -239,12 +231,8 @@ impl ConfirmationObserver {
                 }
             }
         })
-        .await;
-
-        match result {
-            Ok(outcome) => outcome,
-            Err(_) => Err(QueryError::Timeout),
-        }
+        .await
+        .map_err(|_| QueryError::Timeout)?
     }
 
     pub(crate) async fn connect_ready(
@@ -253,7 +241,7 @@ impl ConfirmationObserver {
         setup_timeout: Duration,
         max_message_bytes: usize,
     ) -> Result<Self, QueryError> {
-        let result = timeout(setup_timeout, async {
+        timeout(setup_timeout, async {
             let mut observer = Self::connect(node_url, setup_timeout, max_message_bytes).await?;
 
             observer
@@ -262,11 +250,8 @@ impl ConfirmationObserver {
 
             Ok(observer)
         })
-        .await;
-        match result {
-            Ok(outcome) => outcome,
-            Err(_) => Err(QueryError::Timeout),
-        }
+        .await
+        .map_err(|_| QueryError::Timeout)?
     }
 
     pub(crate) async fn next_update(
@@ -275,31 +260,16 @@ impl ConfirmationObserver {
         expected_tx: TxId,
         deadline: Instant,
     ) -> Result<TransactionUpdate, QueryError> {
-        let result = timeout_at(deadline, async {
+        timeout_at(deadline, async {
             loop {
                 let event = self.next_event().await?;
-                if let Some(snapshot_number) = event.confirmed_snapshot(expected_head, expected_tx)
-                {
-                    return Ok(TransactionUpdate::Confirmed { snapshot_number });
-                }
-
-                if let Some(reason) = event.invalidity_reason(expected_head, expected_tx) {
-                    return Ok(TransactionUpdate::Invalid {
-                        reason: reason.to_owned(),
-                    });
-                }
-
-                if event.accepts_transaction(expected_head, expected_tx) {
-                    return Ok(TransactionUpdate::Accepted);
+                if let Some(update) = event.transaction_update(expected_head, expected_tx) {
+                    return Ok(update);
                 }
             }
         })
-        .await;
-
-        match result {
-            Ok(outcome) => outcome,
-            Err(_) => Err(QueryError::Timeout),
-        }
+        .await
+        .map_err(|_| QueryError::Timeout)?
     }
 }
 
@@ -422,13 +392,18 @@ mod tests {
             },
         };
 
-        assert_eq!(event.confirmed_snapshot(head, tx), Some(42));
-        assert_eq!(event.confirmed_snapshot(other_head, tx), None);
+        assert_eq!(
+            event.transaction_update(head, tx),
+            Some(TransactionUpdate::Confirmed {
+                snapshot_number: 42
+            })
+        );
+        assert_eq!(event.transaction_update(other_head, tx), None);
 
         let absent_tx = TxId::try_from("34".repeat(32).as_str()).unwrap();
-        assert_eq!(event.confirmed_snapshot(head, absent_tx), None);
+        assert_eq!(event.transaction_update(head, absent_tx), None);
 
-        assert_eq!(ConfirmationEvent::Other.confirmed_snapshot(head, tx), None);
+        assert_eq!(ConfirmationEvent::Other.transaction_update(head, tx), None);
     }
     #[test]
     fn empty_snapshot_does_not_confirm_transaction() {
@@ -445,7 +420,7 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(event.confirmed_snapshot(head, tx), None);
+        assert_eq!(event.transaction_update(head, tx), None);
     }
 
     #[test]
@@ -510,7 +485,10 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(event.confirmed_snapshot(head, tx), None);
+        assert_eq!(
+            event.transaction_update(head, tx),
+            Some(TransactionUpdate::Accepted)
+        );
 
         match event {
             ConfirmationEvent::TxValid {
@@ -575,21 +553,21 @@ mod tests {
             },
         };
 
-        assert!(valid.accepts_transaction(head, tx));
         assert_eq!(
-            invalid.invalidity_reason(head, tx),
-            Some("input already spent")
+            valid.transaction_update(head, tx),
+            Some(TransactionUpdate::Accepted)
         );
-
+        assert_eq!(
+            invalid.transaction_update(head, tx),
+            Some(TransactionUpdate::Invalid {
+                reason: "input already spent".into()
+            })
+        );
         for (expected_head, expected_tx) in [(other_head, tx), (head, other_tx)] {
-            assert!(!valid.accepts_transaction(expected_head, expected_tx));
-            assert_eq!(invalid.invalidity_reason(expected_head, expected_tx), None);
+            assert_eq!(valid.transaction_update(expected_head, expected_tx), None);
+            assert_eq!(invalid.transaction_update(expected_head, expected_tx), None);
         }
-
-        assert_eq!(valid.invalidity_reason(head, tx), None);
-        assert!(!invalid.accepts_transaction(head, tx));
-        assert!(!ConfirmationEvent::Other.accepts_transaction(head, tx));
-        assert_eq!(ConfirmationEvent::Other.invalidity_reason(head, tx), None);
+        assert_eq!(ConfirmationEvent::Other.transaction_update(head, tx), None);
     }
 
     #[test]

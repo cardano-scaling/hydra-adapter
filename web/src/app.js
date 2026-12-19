@@ -1,11 +1,12 @@
 import {
   loadCsl,
+  populateWallets,
   mergeWalletWitnesses,
   describeTransaction,
 } from './signer.js';
-import { createApi } from './api.js';
+import { createApi, postJson } from './api.js';
 const $ = (id) => document.getElementById(id);
-const wallets = new Map();
+let wallets;
 let request;
 let CSL;
 let worker;
@@ -42,11 +43,7 @@ async function sign(action) {
     request = await api('request');
     const cborHex = await action();
     if (!active) return;
-    await api('request', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cborHex }),
-    });
+    await api('request', postJson({ cborHex }));
     finish(
       'Signature accepted. This signing page is now inactive. Your agent can check submission and confirmation. You can close this tab.',
     );
@@ -151,14 +148,7 @@ try {
   $('expiry').textContent = new Date(request.expiresAt * 1000).toLocaleString();
   $('body').textContent = summary.fullBody;
   $('outputs').textContent = summary.outputs;
-  for (const [key, wallet] of Object.entries(window.cardano ?? {})) {
-    if (typeof wallet?.enable !== 'function') continue;
-    wallets.set(key, wallet);
-    const option = document.createElement('option');
-    option.value = key;
-    option.textContent = wallet.name || key;
-    $('wallet').append(option);
-  }
+  wallets = populateWallets($('wallet'));
   $('wallet-sign').disabled = wallets.size === 0;
   $('review').hidden = false;
   $('controls').hidden = false;

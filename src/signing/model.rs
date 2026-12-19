@@ -10,16 +10,16 @@ pub(super) struct Signer {
     pub token: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     AwaitingSignatures,
     Submitting,
-    Finished,
+    Finished(Outcome),
     Expired,
     Cancelled,
 }
 
-#[derive(Clone)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     L1(L1SubmissionOutcome),
     L2(SubmissionOutcome),
@@ -35,7 +35,6 @@ pub(super) struct Session {
     pub signers: Vec<Signer>,
     pub deadline: Instant,
     pub phase: Phase,
-    pub outcome: Option<Outcome>,
 }
 
 #[derive(Debug)]
@@ -73,7 +72,6 @@ impl Session {
             signers,
             deadline,
             phase: Phase::AwaitingSignatures,
-            outcome: None,
         })
     }
 
@@ -160,8 +158,7 @@ impl Session {
 
     pub fn finish(&mut self, outcome: Outcome) {
         if self.phase == Phase::Submitting {
-            self.outcome = Some(outcome);
-            self.phase = Phase::Finished;
+            self.phase = Phase::Finished(outcome);
         }
     }
 }

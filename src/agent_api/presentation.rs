@@ -1,6 +1,6 @@
 //! A2A response projection. These JSON fields never authorize an action.
 use crate::{
-    HeadId, HeadInformation, OutputInformation,
+    HeadId, HeadInformation, OutputInformation, QueryError,
     application::{MenuContent, MenuReply},
     conversation::{
         ActiveMenu, MenuDecision,
@@ -36,13 +36,32 @@ enum QueryStatus<T> {
     Unavailable { code: &'static str, message: String },
 }
 
+impl<T> From<Result<T, &QueryError>> for QueryStatus<T> {
+    fn from(result: Result<T, &QueryError>) -> Self {
+        match result {
+            Ok(value) => Self::Available(value),
+            Err(error) => Self::Unavailable {
+                code: error.code(),
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 enum MenuDetails<'a> {
     Head(QueryStatus<&'a HeadInformation>),
-    Funds(FundsResponse<'a>),
+    Funds {
+        address: &'a str,
+        l1: L1Status,
+        l2: QueryStatus<L2Funds<'a>>,
+    },
     Offers(&'a [TradeId]),
-    InventoryUnavailable { code: &'static str, message: String },
+    InventoryUnavailable {
+        code: &'static str,
+        message: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -56,13 +75,6 @@ enum L1Status {
 struct L2Funds<'a> {
     head_id: Option<HeadId>,
     utxos: &'a [OutputInformation],
-}
-
-#[derive(Serialize)]
-struct FundsResponse<'a> {
-    address: &'a str,
-    l1: L1Status,
-    l2: QueryStatus<L2Funds<'a>>,
 }
 
 #[derive(Serialize)]
@@ -82,17 +94,17 @@ pub(super) struct MenuResponse<'a> {
 
 fn menu_options<Action>(menu: &Menu<Action>) -> Vec<MenuOption<'_>> {
     menu.items()
-        .map(|item| {
-            let (reason, todo) = match item.availability() {
+        .map(|(number, item)| {
+            let (reason, todo) = match item.availability {
                 Availability::Available => (None, None),
                 Availability::Unavailable(reason) => (Some(reason), None),
                 Availability::Todo(todo) => (None, Some(todo)),
             };
             MenuOption {
-                number: item.number(),
-                label: format!("[{}] {}", item.number(), item.description()),
-                description: item.description(),
-                available: item.availability().is_available(),
+                number,
+                label: format!("[{number}] {}", item.description),
+                description: &item.description,
+                available: item.availability.is_available(),
                 reason,
                 todo,
             }
@@ -102,66 +114,44 @@ fn menu_options<Action>(menu: &Menu<Action>) -> Vec<MenuOption<'_>> {
 
 pub(super) fn menu_session(session: &MenuSession) -> MenuResponse<'_> {
     let (prompt, options) = match &session.menu {
-        ActiveMenu::Main(menu) => (menu.prompt(), menu_options(menu)),
+        ActiveMenu::Main(menu) => (menu.prompt, menu_options(menu)),
         ActiveMenu::LoadingInventory => ("Loading your assets...", Vec::new()),
-        ActiveMenu::Asset(menu) => (menu.prompt(), menu_options(menu)),
+        ActiveMenu::Asset(menu) => (menu.prompt, menu_options(menu)),
     };
-    let mut response = MenuResponse {
+    MenuResponse {
         prompt,
         options,
         session_token: &session.token,
         identity: &session.identity,
-        error: None,
+        error: matches!(session.decision, MenuDecision::RejectInput)
+            .then_some(MenuError::InvalidSelection),
         verification: session.verification.as_ref(),
         details: None,
-    };
-
-    if matches!(session.decision, MenuDecision::RejectInput) {
-        response.error = Some(MenuError::InvalidSelection);
     }
-
-    response
 }
 
 pub(super) fn menu(reply: &MenuReply) -> MenuResponse<'_> {
     let mut response = menu_session(&reply.session);
-    match &reply.content {
-        MenuContent::None => {}
-        MenuContent::Head(result) => {
-            let status = match result {
-                Ok(head) => QueryStatus::Available(head),
-                Err(error) => QueryStatus::Unavailable {
-                    code: error.code(),
-                    message: error.to_string(),
-                },
-            };
-            response.details = Some(MenuDetails::Head(status));
-        }
-        MenuContent::Offers(offers) => response.details = Some(MenuDetails::Offers(offers)),
-        MenuContent::Funds(funds) => {
-            let l2 = match &funds.result {
-                Ok(funds) => QueryStatus::Available(L2Funds {
-                    head_id: funds.head.head_id,
-                    utxos: &funds.outputs.utxos,
-                }),
-                Err(error) => QueryStatus::Unavailable {
-                    code: error.code(),
-                    message: error.to_string(),
-                },
-            };
-            response.details = Some(MenuDetails::Funds(FundsResponse {
-                address: funds.address.as_str(),
-                l1: L1Status::NotConfigured("L1 query is not configured"),
-                l2,
-            }))
-        }
-        MenuContent::InventoryUnavailable(error) => {
-            response.details = Some(MenuDetails::InventoryUnavailable {
-                code: error.code(),
-                message: error.to_string(),
+    response.details = match &reply.content {
+        MenuContent::None => None,
+        MenuContent::Head(result) => Some(MenuDetails::Head(result.as_ref().into())),
+        MenuContent::Offers(offers) => Some(MenuDetails::Offers(offers)),
+        MenuContent::Funds { address, result } => {
+            let l2 = result.as_ref().map(|funds| L2Funds {
+                head_id: funds.head.head_id,
+                utxos: &funds.outputs.utxos,
             });
+            Some(MenuDetails::Funds {
+                address,
+                l1: L1Status::NotConfigured("L1 query is not configured"),
+                l2: l2.into(),
+            })
         }
-    }
+        MenuContent::InventoryUnavailable(error) => Some(MenuDetails::InventoryUnavailable {
+            code: error.code(),
+            message: error.to_string(),
+        }),
+    };
     response
 }
 
@@ -179,15 +169,17 @@ mod tests {
             let options = options.as_array().unwrap();
             assert_eq!(options.len(), if verified { 10 } else { 11 });
 
-            for (typed, rendered) in menu.items().zip(options) {
-                let number = typed.number().to_string();
-                assert_eq!(rendered["number"], typed.number());
-                assert_eq!(rendered["description"], typed.description());
+            for ((number, typed), rendered) in menu.items().zip(options) {
+                assert_eq!(rendered["number"], number);
+                assert_eq!(rendered["description"], typed.description);
                 assert_eq!(
                     rendered["label"],
-                    format!("[{number}] {}", typed.description())
+                    format!("[{number}] {}", typed.description)
                 );
-                assert_eq!(rendered["available"], menu.resolve(&number).is_some());
+                assert_eq!(
+                    rendered["available"],
+                    menu.resolve(&number.to_string()).is_some()
+                );
             }
 
             let head = options.iter().find(|item| item["number"] == 1).unwrap();

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApi } from '../src/api.js';
+import { createApi, postJson } from '../src/api.js';
 
 test('browser API preserves the capability path and disables caching', async () => {
   const calls = [];
@@ -10,12 +10,17 @@ test('browser API preserves the capability path and disables caching', async () 
     calls.push({ url: url.href, options });
     return new Response(JSON.stringify({ status: 'verified' }));
   });
-  assert.deepEqual(await api('proof', { method: 'POST', body: '{}' }), {
+  assert.deepEqual(await api('proof', postJson({})), {
     status: 'verified',
   });
   assert.deepEqual(calls, [{
     url: 'https://adapter.example/identity/token/proof',
-    options: { cache: 'no-store', method: 'POST', body: '{}' },
+    options: {
+      cache: 'no-store',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    },
   }]);
 });
 

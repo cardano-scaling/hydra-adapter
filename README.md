@@ -63,8 +63,13 @@ required; there is no fallback server exposing raw Hydra operations.
 | --timeout-ms | HYDRA_TIMEOUT_MS | 10000 |
 | --expected-head-id | HYDRA_EXPECTED_HEAD_ID | No identity preflight |
 | --max-response-bytes | HYDRA_MAX_RESPONSE_BYTES | 33554432 |
-| --signing-request | — | Disabled; trusted transaction manifest path |
+| --signing-request | — | Disabled |
 | --signing-ttl-secs | — | 900 |
+
+For address verification, the adapter generates a message to sign in memory.
+Use [`--signing-request`](docs/signing.md) only to collect signatures for one
+transaction prepared outside the adapter. The flag takes the path to its JSON
+manifest at startup.
 
 The node URL may include a reverse-proxy path prefix. The A2A URL must point to
 the server root and use HTTPS, or HTTP on localhost/loopback for local testing.

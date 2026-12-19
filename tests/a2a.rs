@@ -392,6 +392,36 @@ async fn address_onboarding_is_scoped_single_use_and_never_calls_hydra() {
             .unwrap()
             .contains("frame-ancestors 'none'")
     );
+    for path in [
+        "identity.js",
+        "api.js",
+        "signer.js",
+        "worker.js",
+        "csl.js",
+        "csl.wasm",
+        "style.css",
+        "license.txt",
+    ] {
+        assert_eq!(
+            client
+                .get(format!("{link}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        client
+            .get(format!("{link}app.js"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     let key = SecretKey::from([17; 32]);
     let address = ShelleyAddress::new(
         Network::Testnet,
@@ -916,14 +946,19 @@ async fn create_offer_shows_only_owned_assets_and_back_restores_the_main_menu() 
     assert_eq!(options[1]["label"], "[2] Back to main menu");
     assert_eq!(mock.calls(), 2);
 
-    // The selection numbers still refer to the snapshot that was displayed.
+    // Asset selection is still pending. Neither a displayed asset nor a main
+    // menu number should run a query or discard the inventory.
     *mock.utxo.lock().unwrap() = Reply::json(json!({}));
-    message["message"]["parts"][0]["data"]["input"] = json!("5");
-    let (_, reply) = send(&app, &message).await;
-    let invalid = &reply["message"]["parts"][0]["data"];
-    assert!(invalid.get("error").is_some());
-    assert_eq!(invalid["options"], menu["options"]);
-    assert!(invalid.get("funds").is_none());
+    for input in ["1", "5"] {
+        message["message"]["parts"][0]["data"]["input"] = json!(input);
+        let (_, reply) = send(&app, &message).await;
+        let invalid = &reply["message"]["parts"][0]["data"];
+        assert!(invalid.get("error").is_some());
+        assert_eq!(invalid["options"], menu["options"]);
+        assert!(invalid.get("funds").is_none());
+        assert!(invalid.get("head").is_none());
+        assert_eq!(mock.calls(), 2);
+    }
 
     message["message"]["parts"][0]["data"]["input"] = json!("2");
     let (_, reply) = send(&app, &message).await;

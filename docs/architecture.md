@@ -81,24 +81,20 @@ assets. Presentation modules construct JSON and links; they cannot make an
 otherwise unavailable action executable. The public surface remains restricted
 A2A plus the identity and optional signing routes, not a raw Hydra proxy.
 
-Menu choices are typed before rendering. `conversation.rs` defines the main
-actions, descriptions and availability in one place. `conversation/menu.rs`
-assigns one-based numbers before filtering hidden entries, so hiding Connect
-address preserves the remaining main-menu numbers. A session builds one
-`Menu<UserAction>` for both input resolution and the response presenter;
-unavailable or hidden choices cannot resolve to actions.
+`ConversationState` stores the current step and any inventory. It builds an
+`ActiveMenu` to resolve input and reuses that menu for display when the step
+stays the same. Only available choices resolve. Hidden entries keep their slots,
+so verifying an address hides choice 3 and leaves the remaining numbers intact.
 
-`Menu<Action>` also supports other screens with their own action enums. Its
-resolver only selects from that menu's entries. Secondary offer screens and
-their session transitions remain future integration work; this shared type
-does not enable offer creation by itself.
+The main menu uses `Menu<UserAction>`. The asset menu uses `Menu<AssetAction>`,
+so its numbers refer only to assets or Back.
 
 ## Where to change what
 
 | Feature | Decisions and invariants | Effects and coordination | Presentation or wire format |
 | --- | --- | --- | --- |
 | Menu and funds | [`conversation.rs`](../src/conversation.rs), [`conversation/menu.rs`](../src/conversation/menu.rs) | [`application.rs`](../src/application.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) | [`agent_api.rs`](../src/agent_api.rs), [`agent_api/presentation.rs`](../src/agent_api/presentation.rs) |
-| Identity | [`identity.rs`](../src/identity.rs), [`cardano/address.rs`](../src/cardano/address.rs), [`cardano/proof.rs`](../src/cardano/proof.rs) | [`identity/sessions.rs`](../src/identity/sessions.rs) | [`identity/web.rs`](../src/identity/web.rs), [`identity/presentation.rs`](../src/identity/presentation.rs) |
+| Identity | [`identity.rs`](../src/identity.rs), [`cardano/address.rs`](../src/cardano/address.rs), [`cardano/proof.rs`](../src/cardano/proof.rs) | [`identity/sessions.rs`](../src/identity/sessions.rs) | [`identity/web.rs`](../src/identity/web.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) (serializable views) |
 | Trade state | [`workflow.rs`](../src/workflow.rs) | [`trade_store.rs`](../src/trade_store.rs) | A2A presentation; trade actions remain disabled |
 | Asset identity and amounts | [`cardano/assets.rs`](../src/cardano/assets.rs), [`assets.rs`](../src/assets.rs) | Head queries through `HydraClient` | [`cardano/information.rs`](../src/cardano/information.rs), [`cardano/utxo.rs`](../src/cardano/utxo.rs) |
 | Signing | [`signing/model.rs`](../src/signing/model.rs), [`cardano/transaction.rs`](../src/cardano/transaction.rs) | [`signing/service.rs`](../src/signing/service.rs) | [`signing/web.rs`](../src/signing/web.rs), [`signing/response.rs`](../src/signing/response.rs) |
@@ -149,9 +145,8 @@ accepted state. Submission outcomes and confirmation events use Cardano's
 concrete transaction ID.
 
 `assets.rs` aggregates quantities by Cardano `AssetId`, with checked arithmetic.
-`OfferInventory`, the numbered asset-menu builder and their tests are retained.
-Their query/application/session integration is still unfinished. The existing
-`Menu<Action>` abstraction serves multiple menus and remains in place.
+`OfferInventory` keeps the verified owner, Head ID and ordered balances together
+for the lifetime of the asset menu.
 
 This separation is inside one Cargo package. There is no generic ledger trait,
 generic node client or runtime plugin system. Future support for Hydra on other
@@ -188,11 +183,10 @@ endpoint; there is no direct Cardano-node socket connection.
 
 ## Current scope and invariants
 
-Offer creation, trade settlement, deposits and withdrawals remain unfinished.
-Create offer is explicitly rejected by menu rules. Typed asset aggregation is
-available as internal groundwork; disabled query branches are not exposed as
-working features. Future asset selection needs its own conversation state so
-an asset number cannot be interpreted as a main-menu action.
+A verified user can open the asset menu with choice 8 and go Back. The session
+allows one inventory query at a time. Cancellation or failure restores the main
+menu. Asset selection, offer publication, settlement, deposits and withdrawals
+remain unfinished.
 
 The optional operator-prepared signing workflow is separate from identity
 sessions and the future buyer/seller trade flow. Keep its trusted deployment

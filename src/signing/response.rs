@@ -74,7 +74,14 @@ pub(super) fn status(
             url: format!("{}/signing/{}/", endpoint.base_url(), signer.token),
         })
         .collect();
-    let outcome = session.outcome.as_ref().map(|outcome| match outcome {
+    let (phase, outcome) = match &session.phase {
+        Phase::AwaitingSignatures => ("awaitingSignatures", None),
+        Phase::Submitting => ("submitting", None),
+        Phase::Expired => ("expired", None),
+        Phase::Cancelled => ("cancelled", None),
+        Phase::Finished(outcome) => ("finished", Some(outcome)),
+    };
+    let outcome = outcome.map(|outcome| match outcome {
         Outcome::L1(outcome) => SubmissionStatus::L1(outcome.clone()),
         Outcome::L2(outcome) => SubmissionStatus::L2(outcome.clone()),
         Outcome::NotSubmitted { reason } => {
@@ -92,13 +99,7 @@ pub(super) fn status(
         }),
     });
     SigningStatus {
-        phase: match session.phase {
-            Phase::AwaitingSignatures => "awaitingSignatures",
-            Phase::Submitting => "submitting",
-            Phase::Finished => "finished",
-            Phase::Expired => "expired",
-            Phase::Cancelled => "cancelled",
-        },
+        phase,
         tx_id: session.transaction.id(),
         target: session.target.clone(),
         expires_at,
