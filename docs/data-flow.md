@@ -95,8 +95,8 @@ authorize spending, and private keys stay in the wallet or browser.
 
 ## Sign and submit a prepared L2 transaction
 
-This is the optional operator-prepared signing workflow. The browser response
-acknowledges the signature; submission and confirmation run in a tracked job.
+This flow applies when a Rust application supplies a signing session. The browser
+receives an acknowledgement while a tracked job handles submission and confirmation.
 
 ```mermaid
 sequenceDiagram

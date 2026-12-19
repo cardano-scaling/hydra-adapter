@@ -9,11 +9,6 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "Serve the Hydra agent workflow over A2A HTTP")]
 struct Args {
-    /// Trusted JSON manifest for one transaction. Never put signing keys in this file.
-    #[arg(long)]
-    signing_request: Option<std::path::PathBuf>,
-    #[arg(long, default_value = "900", value_parser = clap::value_parser!(u64).range(1..=86400))]
-    signing_ttl_secs: u64,
     #[arg(long, env = "HYDRA_NODE_URL")]
     node_url: String,
     #[arg(long, env = "HYDRA_LISTEN", default_value = "127.0.0.1:8080")]
@@ -44,33 +39,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_response_bytes: args.max_response_bytes,
         },
     )?;
-    let signing = args
-        .signing_request
-        .map(|path| {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)?
-                .take(1024 * 1024 + 8193)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > 1024 * 1024 + 8192 {
-                return Err("signing manifest too large".into());
-            }
-            let request = serde_json::from_slice(&bytes)?;
-            hydra_adapter::signing::SigningSession::new(
-                request,
-                args.a2a_url.as_str(),
-                Duration::from_secs(args.signing_ttl_secs),
-            )
-            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
-        })
-        .transpose()?;
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("Hydra A2A listening on {}", listener.local_addr()?);
     let trade_store = Arc::new(Mutex::new(TradeStore::default()));
     let adapter = server::Adapter::new(
         client,
         args.a2a_url.as_str(),
-        signing,
+        None,
         trade_store,
         args.network,
     )?;
@@ -84,9 +59,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     if report.http == server::HttpShutdownOutcome::TimedOut {
         eprintln!("HTTP shutdown deadline passed; remaining connections will be closed.");
-    }
-    if report.submission == hydra_adapter::signing::ShutdownOutcome::Interrupted {
-        eprintln!("Submission interrupted during shutdown; its delivery may be uncertain.");
     }
     Ok(())
 }

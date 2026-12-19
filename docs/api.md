@@ -1,9 +1,9 @@
 # Agent API
 
-The public API is a restricted A2A 1.0 HTTP+JSON interface. It supports two
-always-available application operations: `head-state` and `menu`. When started with
-`--signing-request`, it also supports `signing-status` for the operator-prepared
-transaction. There is no public raw-node proxy or generic transaction submission.
+The standalone server supports `head-state` and `menu` through A2A 1.0
+HTTP+JSON. An application embedding the Rust library can also enable
+`signing-status` by supplying a signing session. There is no public raw-node
+proxy or generic transaction submission.
 
 The client can be an AI agent or ordinary application code. No LLM, chat UI or
 installed agent skill is required to send these HTTP/JSON requests. A frontend
@@ -273,17 +273,18 @@ There is no unrestricted submit-CBOR operation. The optional signing page
 accepts signatures only for its prepared transaction. A2A streaming, task
 subscriptions and restart recovery are not supported.
 
-Address verification authenticates a payment address for its agent session. The operator-prepared signing
-workflow is separate and does not yet use participant sessions. Loopback is the
+Address verification authenticates a payment address for its agent session. The library’s
+optional signing workflow is independent of participant sessions. Loopback is the
 default listener. Deployment must restrict access to hydra-node separately if
 agents must not be able to bypass the adapter by contacting the node directly.
 
 See the [README](../README.md#try-it-with-your-local-ai) for startup commands and
 a prompt for a local AI agent. No separate client program is required.
 
-## Optional signing workflow
+## Optional signing workflow for Rust applications
 
-With `--signing-request`, the Agent Card also advertises `signing-status`. Send
+When the host supplies a `SigningSession`, the Agent Card advertises
+`signing-status`. Send
 `{"operation":"signing-status"}` in the same A2A message format. It returns
 pending user signing links and the submission outcome. There is no public
 operation to create or replace the prepared transaction.
@@ -305,5 +306,5 @@ Responses use no-store, no-referrer and a restrictive Content Security Policy.
 Submission starts once, after every expected signature is verified.
 The A2A route whitelist otherwise remains unchanged.
 
-See [browser signing](signing.md) for the manifest, key formats, outcome semantics
+See [browser signing](signing.md) for session setup, key formats, outcome semantics
 and the prototype’s access-control limitations.

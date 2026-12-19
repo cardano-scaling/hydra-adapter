@@ -17,7 +17,6 @@ the complete two-party trading workflow is still under development. See the
 - [x] Verify an address with a browser wallet or local Cardano CLI key file.
 - [x] List the verified address's L2 UTxOs, including ADA and tokens.
 - [x] Browse offer IDs (currently empty; creating offers is not available).
-- [x] Sign operator-prepared transactions and check submission outcomes.
 - [x] Hydra agent skill.
 - [ ] L1 funds and deposits.
 - [ ] Withdraw ADA and tokens to L1 (decommit).
@@ -63,13 +62,9 @@ required; there is no fallback server exposing raw Hydra operations.
 | --timeout-ms | HYDRA_TIMEOUT_MS | 10000 |
 | --expected-head-id | HYDRA_EXPECTED_HEAD_ID | No identity preflight |
 | --max-response-bytes | HYDRA_MAX_RESPONSE_BYTES | 33554432 |
-| --signing-request | — | Disabled |
-| --signing-ttl-secs | — | 900 |
 
 For address verification, the adapter generates a message to sign in memory.
-Use [`--signing-request`](docs/signing.md) only to collect signatures for one
-transaction prepared outside the adapter. The flag takes the path to its JSON
-manifest at startup.
+Trade transaction building and signing are still under development.
 
 The node URL may include a reverse-proxy path prefix. The A2A URL must point to
 the server root and use HTTPS, or HTTP on localhost/loopback for local testing.
@@ -116,11 +111,11 @@ browser frontend needs a backend or same-origin proxy; arbitrary-origin CORS
 is not configured. Raw Hydra query and transaction submission routes are not
 public. Restrict direct access to hydra-node separately in your deployment.
 
-For signing an existing transaction, see [Browser signing](docs/signing.md).
-That optional workflow does not use verified participant sessions for access
-control and must be restricted to trusted users.
-
 ## Use the Rust library
+
+Rust applications can supply an in-memory signing session to enable
+[browser signing](docs/signing.md). Restrict access to trusted users because
+the signing links are independent of address verification.
 
 `HydraClient::new(HydraConfig { node_url })` creates the HTTP client.
 Use `head().await`, `utxos(&UtxoFilter::default()).await`, and
@@ -176,7 +171,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 npm --prefix web test
-cargo build --locked --bin server
+cargo build --locked --bin server --example signing_fixture
 (cd web && npx playwright install chromium && npm run test:browser)
 ```
 

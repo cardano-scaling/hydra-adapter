@@ -131,6 +131,8 @@ test.beforeEach(async () => {
       }
     })
     .toBe(200);
+  const card = await fetch(`${base}/.well-known/agent-card.json`);
+  expect((await card.json()).skills.map((s) => s.id)).not.toContain('signing-status');
   session = await menu('3');
 });
 

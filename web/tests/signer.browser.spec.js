@@ -1,14 +1,14 @@
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import * as C from '@emurgo/cardano-serialization-lib-nodejs';
 const fixture = JSON.parse(
   await readFile(new URL('../../tests/fixtures/signing.json', import.meta.url)),
 );
-let backend, adapter, directory, base, calls;
+let backend, adapter, base, calls;
 const listen = (server) =>
   new Promise((done) => server.listen(0, '127.0.0.1', done));
 const close = (server) => new Promise((done) => server.close(done));
@@ -38,47 +38,19 @@ test.beforeEach(async () => {
     res.end(JSON.stringify({ tag: 'TransactionSubmitted' }));
   });
   await listen(backend);
-  const reserve = createServer();
-  await listen(reserve);
-  const port = reserve.address().port;
-  await close(reserve);
-  base = `http://127.0.0.1:${port}`;
-  directory = await mkdtemp(join(tmpdir(), 'hydra-signer-browser-'));
-  await writeFile(
-    join(directory, 'request.json'),
-    JSON.stringify({
-      cborHex: fixture.cborHex,
-      target: { layer: 'l1' },
-      network: 'preview',
-      expectedSigners: [fixture.signerHashes[0]],
-    }),
-  );
-  adapter = spawn(
-    resolve('../target/debug/server'),
-    [
-      '--node-url',
-      `http://127.0.0.1:${backend.address().port}`,
-      '--listen',
-      `127.0.0.1:${port}`,
-      '--a2a-url',
-      base,
-      '--signing-request',
-      join(directory, 'request.json'),
-    ],
-    { stdio: 'pipe' },
-  );
+  adapter = spawn(resolve('../target/debug/examples/signing_fixture'), [
+    String(backend.address().port),
+  ]);
   let errors = '';
   adapter.stderr.on('data', (data) => (errors += data));
-  await expect
-    .poll(async () => {
-      if (adapter.exitCode !== null) throw new Error(errors);
-      try {
-        return (await fetch(`${base}/.well-known/agent-card.json`)).status;
-      } catch {
-        return 0;
-      }
-    })
-    .toBe(200);
+  for await (const url of createInterface({ input: adapter.stdout })) {
+    base = url;
+    const card = await fetch(`${base}/.well-known/agent-card.json`);
+    expect(card.status).toBe(200);
+    expect((await card.json()).skills.map((s) => s.id)).toContain('signing-status');
+    return;
+  }
+  throw new Error(errors || 'Signing fixture exited before startup.');
 });
 
 test.afterEach(async () => {
@@ -87,7 +59,6 @@ test.afterEach(async () => {
     await new Promise((done) => adapter.once('exit', done));
   }
   if (backend) await close(backend);
-  if (directory) await rm(directory, { recursive: true, force: true });
 });
 
 test('real browser WASM worker signs CLI file; only signed CBOR reaches server', async ({

@@ -16,7 +16,7 @@ flowchart TD
     Startup["bin/server.rs: CLI and lifecycle"] --> Config["config.rs: validated endpoint and network"]
     Startup --> Client["Shared HydraClient"]
     Startup --> Trades["Shared TradeStore"]
-    Startup --> Signing["Optional SigningSession"]
+    Host["Embedding Rust application"] --> Signing["Optional SigningSession"]
     Startup --> Adapter["server::Adapter: dependency owner"]
     Client --> Adapter
     Trades --> Adapter
@@ -26,7 +26,8 @@ flowchart TD
     Adapter --> Drain["Bounded submission shutdown"]
 ```
 
-Startup creates the client, trade store and optional prepared signing session.
+The standalone server creates the client and trade store. It starts without a
+transaction. An embedding Rust application can supply a signing session.
 `server::Adapter` owns those dependencies and creates identity sessions once.
 Its `router()` method clones shared handles, so recreating routers preserves
 sessions. Separate adapter instances do not share identity state. Existing
@@ -36,14 +37,11 @@ Clients share an HTTP connection pool. Identity, signing and trade state live in
 memory behind short synchronous locks. Signing additionally tracks its task
 behind an async job-management lock. Network work never holds the state mutex.
 
-On Ctrl-C or SIGTERM, `Adapter::serve` stops admission and starts both drains:
-HTTP handlers get up to 5 seconds and tracked submission work gets up to 45
-seconds. A stalled request cannot postpone the submission deadline. The returned
-report distinguishes HTTP timeout from interrupted submission; interrupted
-delivery is uncertain, not rejected. The executable then exits its runtime,
-closing remaining HTTP connections. Embedded callers retaining a runtime must
-handle remaining connections after an HTTP timeout. They can use `serve` for
-the coordinated lifecycle or `shutdown(timeout)` to drain signing separately.
+On Ctrl-C or SIGTERM, the executable waits up to 5 seconds for HTTP handlers.
+Embedded callers can use `Adapter::serve` to drain HTTP and submission work
+concurrently with separate timeouts, or `shutdown(timeout)` to drain signing
+separately. An interrupted submission has uncertain delivery. An HTTP timeout
+leaves existing connections to the caller if its runtime keeps running.
 A restart still loses sessions and outcomes and cannot undo a delivered transaction.
 
 ## Runtime interactions
@@ -188,7 +186,7 @@ allows one inventory query at a time. Cancellation or failure restores the main
 menu. Asset selection, offer publication, settlement, deposits and withdrawals
 remain unfinished.
 
-The optional operator-prepared signing workflow is separate from identity
+The optional signing session in the Rust library is separate from identity
 sessions and the future buyer/seller trade flow. Keep its trusted deployment
 boundary described in [Browser signing](signing.md).
 
