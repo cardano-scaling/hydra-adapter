@@ -125,8 +125,8 @@ The context ID alone does not authenticate a session. Missing `sessionToken`
 creates a new guest session; an invalid, expired or context-mismatched token
 returns an A2A error. Treat the token as a bearer credential, keep it out of
 shared logs and other conversations, and never send it to the browser page.
-The adapter
-trims surrounding whitespace and accepts only an available choice.
+For numbered menus, the adapter trims surrounding whitespace and accepts only
+an available choice.
 Selecting `"1"` queries fresh Head status without requiring address verification.
 The response retains the menu and session, with a `head` field containing
 `status: "available"`, `state`, `headId` and `readyToFanout`. If the query fails,
@@ -138,7 +138,7 @@ containing UUID strings for trades currently in the Offered state. It reads the
 shared in-memory store without calling Hydra or changing a trade. These IDs are
 not menu numbers or details of the assets for sale.
 
-Unavailable selections and other strings, including empty input, return HTTP
+On numbered menus, unavailable selections and other strings, including empty input, return HTTP
 `200` with the same menu and
 `"error":"Choose one of the available numbers"` in the message data. They do not
 execute an action or include an `offers` result. Missing input (or `null`) opens
@@ -167,9 +167,27 @@ is allowed per session. To use another address, start a new session. No wallet
 balance or Hydra query happens during verification.
 
 Selecting `"8"` in a verified session loads the address’s native assets in the open
-Head. The reply contains an asset menu. Back returns to the main menu. Selecting
-an asset currently returns a selection error and leaves the menu open. A failed
-query returns the main menu with an `inventoryUnavailable` field.
+Head. The reply contains an asset menu. Its numbered Back option returns to the
+main menu. A failed query returns the main menu with an `inventoryUnavailable` field.
+
+Selecting an asset returns a quantity prompt with `"options":[]`. Keep the same
+session and send each input as a separate string, for example `"input":"5"`.
+
+| Prompt | Accepted input | Effect of `back` |
+| --- | --- | --- |
+| Quantity | A positive whole number up to the displayed balance, or `all`. Edit the number or send `next` once a quantity is set. | Discard the draft and show the original asset list. |
+| Total ADA | The total requested for the entire quantity. For example, `2.5` means 2,500,000 lovelace. | Keep the quantity and clear any previous total. |
+| Review | Check the Head ID, policy ID, asset name in hex, quantity and ADA total. Only `back` is available. | Return to price entry and show the previous total. |
+
+Use a positive ADA amount with a whole part and up to six fractional digits.
+The server rejects excess precision and amounts above 18,446,744,073,709.551615 ADA.
+It never rounds the input. Invalid input returns an `error` and keeps the last
+valid values. Missing input redisplays the current prompt. The commands `all`,
+`next` and `back` ignore case and surrounding whitespace. At the asset list,
+use the numbered Back option to leave the draft flow.
+
+The draft uses the inventory loaded by choice 8. Editing and reviewing it do
+not query Hydra, reserve funds, publish an offer or initiate signing.
 
 Selecting `"5"` requires a verified session and returns `funds` for its exact
 address. The request does not accept an address override. Each selection queries

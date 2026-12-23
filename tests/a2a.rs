@@ -344,6 +344,56 @@ async fn browsing_offers_keeps_the_action_menu_and_context() {
 }
 
 #[tokio::test]
+async fn menu_replies_include_only_the_fields_for_the_current_request() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let mut message = request();
+    message["message"]["parts"][0]["data"] = json!({"operation": "menu"});
+    let (_, response) = send(&app, &message).await;
+    let menu = &response["message"]["parts"][0]["data"];
+    let token = menu["sessionToken"].as_str().unwrap();
+    assert_eq!(
+        menu,
+        &json!({
+            "sessionToken": token,
+            "identity": {"status": "notConnected"},
+            "prompt": "Select an action:",
+            "options": menu["options"],
+        })
+    );
+    assert_eq!(
+        menu["options"][0],
+        json!({
+            "number": 1.0, "description": "View Head status",
+            "label": "[1] View Head status", "available": true,
+        })
+    );
+
+    let mut expected = menu.clone();
+    for (input, identity, fields) in [
+        ("2", "notConnected", &["offers"][..]),
+        ("bad", "notConnected", &["error"]),
+        (
+            "3",
+            "pending",
+            &["verificationUrl", "verificationExpiresAt"],
+        ),
+        ("4", "pending", &[]),
+    ] {
+        message["message"]["parts"][0]["data"] =
+            json!({"operation": "menu", "input": input, "sessionToken": token});
+        let (status, reply) = send(&app, &message).await;
+        assert_eq!(status, 200);
+        let mut data = reply["message"]["parts"][0]["data"].clone();
+        for field in fields {
+            assert!(data.as_object_mut().unwrap().remove(*field).is_some());
+        }
+        expected["identity"]["status"] = json!(identity);
+        assert_eq!(data, expected, "input {input:?}");
+    }
+    assert_eq!(mock.calls(), 0);
+}
+
+#[tokio::test]
 async fn invalid_menu_input_returns_the_same_choices_without_executing_an_action() {
     let (mock, _upstream, app) = setup(HttpOptions::default()).await;
     let mut body = request();
@@ -946,10 +996,9 @@ async fn create_offer_shows_only_owned_assets_and_back_restores_the_main_menu() 
     assert_eq!(options[1]["label"], "[2] Back to main menu");
     assert_eq!(mock.calls(), 2);
 
-    // Asset selection is still pending. Neither a displayed asset nor a main
-    // menu number should run a query or discard the inventory.
+    // The displayed inventory stays bound to this session even if Hydra changes.
     *mock.utxo.lock().unwrap() = Reply::json(json!({}));
-    for input in ["1", "5"] {
+    for input in ["0", "5"] {
         message["message"]["parts"][0]["data"]["input"] = json!(input);
         let (_, reply) = send(&app, &message).await;
         let invalid = &reply["message"]["parts"][0]["data"];
@@ -959,6 +1008,66 @@ async fn create_offer_shows_only_owned_assets_and_back_restores_the_main_menu() 
         assert!(invalid.get("head").is_none());
         assert_eq!(mock.calls(), 2);
     }
+
+    message["message"]["parts"][0]["data"]["input"] = json!("1");
+    let (_, reply) = send(&app, &message).await;
+    let quantity = &reply["message"]["parts"][0]["data"];
+    assert_eq!(quantity["sessionToken"], menu["sessionToken"]);
+    assert!(quantity["prompt"].as_str().unwrap().contains("quantity"));
+    assert!(quantity["prompt"].as_str().unwrap().contains("all"));
+    assert_eq!(quantity["options"], json!([]));
+    assert!(quantity.get("error").is_none());
+    assert_eq!(mock.calls(), 2);
+
+    for input in [
+        "",
+        "0",
+        "-1",
+        "1.5",
+        "6",
+        "340282366920938463463374607431768211456",
+    ] {
+        message["message"]["parts"][0]["data"]["input"] = json!(input);
+        let (_, reply) = send(&app, &message).await;
+        let invalid = &reply["message"]["parts"][0]["data"];
+        assert_eq!(invalid["prompt"], quantity["prompt"]);
+        assert!(invalid["error"].as_str().unwrap().contains("quantity"));
+    }
+
+    // 5 is the full available quantity here, even though it means View funds on the main menu.
+    message["message"]["parts"][0]["data"]["input"] = json!(" 5 ");
+    let (_, reply) = send(&app, &message).await;
+    let draft = &reply["message"]["parts"][0]["data"];
+    assert!(
+        draft["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Draft quantity 5")
+    );
+    assert!(draft.get("error").is_none());
+    assert!(draft.get("funds").is_none());
+    assert!(draft.get("offers").is_none());
+    assert!(draft["prompt"].as_str().unwrap().contains("all"));
+    message["message"]["parts"][0]["data"]["input"] = json!("2");
+    let (_, reply) = send(&app, &message).await;
+    let partial = &reply["message"]["parts"][0]["data"];
+    assert!(
+        partial["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Draft quantity 2")
+    );
+    message["message"]["parts"][0]["data"]["input"] = json!("all");
+    let (_, reply) = send(&app, &message).await;
+    assert_eq!(&reply["message"]["parts"][0]["data"], draft);
+    message["message"]["parts"][0]["data"]["input"] = Value::Null;
+    let (_, reply) = send(&app, &message).await;
+    assert_eq!(&reply["message"]["parts"][0]["data"], draft);
+
+    message["message"]["parts"][0]["data"]["input"] = json!("back");
+    let (_, reply) = send(&app, &message).await;
+    assert_eq!(&reply["message"]["parts"][0]["data"], menu);
+    assert_eq!(mock.calls(), 2);
 
     message["message"]["parts"][0]["data"]["input"] = json!("2");
     let (_, reply) = send(&app, &message).await;
@@ -971,6 +1080,101 @@ async fn create_offer_shows_only_owned_assets_and_back_restores_the_main_menu() 
 
     let (_, reply) = send(&app, &message).await;
     assert_eq!(reply["message"]["parts"][0]["data"]["offers"], json!([]));
+}
+
+#[tokio::test]
+async fn offer_review_is_editable_private_and_uses_the_original_inventory() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (message, address) = verified_funds_request(&app).await;
+    let policy = "cc".repeat(28);
+    *mock.utxo.lock().unwrap() = Reply::json(json!({
+        format!("{}#0", "aa".repeat(32)): {
+            "address":address, "value":{"lovelace":5000000,policy.clone():{"00ff":7}}
+        }
+    }));
+
+    let enter = async |input: Option<&str>| {
+        let mut request = message.clone();
+        request["message"]["parts"][0]["data"]["input"] = json!(input);
+        let (status, reply) = send(&app, &request).await;
+        assert_eq!(status, 200, "{reply}");
+        let data = &reply["message"]["parts"][0]["data"];
+        assert_eq!(
+            data["sessionToken"],
+            message["message"]["parts"][0]["data"]["sessionToken"]
+        );
+        assert_eq!(mock.calls(), 2);
+        data.clone()
+    };
+
+    let assets = enter(Some("8")).await;
+    let selected = enter(Some("1")).await;
+    assert!(
+        selected["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Available balance 7")
+    );
+    let premature = enter(Some("next")).await;
+    assert_eq!(premature["prompt"], selected["prompt"]);
+    assert!(premature["error"].is_string());
+
+    let quantity = enter(Some("3")).await;
+    assert!(quantity["prompt"].as_str().unwrap().contains("next"));
+    let price = enter(Some(" NeXt ")).await;
+    assert!(price["prompt"].as_str().unwrap().contains("total in ADA"));
+    assert_eq!(enter(None).await, price);
+    for invalid in ["0", "all", "1.0000001", "-1", "not a number"] {
+        let reply = enter(Some(invalid)).await;
+        assert_eq!(reply["prompt"], price["prompt"]);
+        assert!(reply["error"].as_str().unwrap().contains("ADA"));
+    }
+
+    let review = enter(Some("2.500000")).await;
+    let prompt = review["prompt"].as_str().unwrap();
+    assert!(prompt.contains(&"ab".repeat(28)));
+    assert!(prompt.contains(&policy));
+    assert!(prompt.contains("00ff"));
+    assert!(prompt.contains("Quantity 3"));
+    assert!(prompt.contains("Total requested 2.5 ADA"));
+    assert_eq!(review["options"], json!([]));
+    assert!(review.get("error").is_none());
+    assert_eq!(enter(None).await, review);
+    let rejected = enter(Some("publish")).await;
+    assert!(rejected["error"].is_string());
+    assert_eq!(rejected["prompt"], review["prompt"]);
+
+    let mut other = message.clone();
+    other["message"]["contextId"] = json!("another-context");
+    assert!(send(&app, &other).await.0.is_client_error());
+    assert_eq!(enter(None).await, review);
+
+    let editing = enter(Some("back")).await;
+    assert!(
+        editing["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Previous total 2.5 ADA")
+    );
+    assert_eq!(enter(Some("0")).await["prompt"], editing["prompt"]);
+    let revised = enter(Some("0.000001")).await;
+    assert!(
+        revised["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Total requested 0.000001 ADA")
+    );
+    enter(Some("back")).await;
+    assert_eq!(enter(Some("back")).await, quantity);
+    enter(Some("all")).await;
+    let price = enter(Some("next")).await;
+    let prompt = price["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Quantity 7"));
+    assert!(!prompt.contains("Previous total"));
+    enter(Some("back")).await;
+    assert_eq!(enter(Some("back")).await, assets);
+    enter(Some("2")).await;
+    assert_eq!(enter(Some("2")).await["offers"], json!([]));
 }
 
 #[tokio::test]

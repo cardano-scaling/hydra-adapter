@@ -52,13 +52,12 @@ See [Data flow](data-flow.md) for request, response and asynchronous-event seque
 
 ```mermaid
 flowchart TD
-    Agents["AI agents and ordinary A2A clients"] --> API["agent_api.rs and presentation"]
+    Agents["AI agents and ordinary A2A clients"] --> API["agent_api.rs"]
     Browser["Browser UI and api.js transport"] --> Web["Identity and signing HTTP routes"]
     API --> App["application.rs: action orchestration"]
-    App --> Menu["conversation.rs and menu.rs: typed choices and decisions"]
     App --> Identity["identity/sessions.rs: session operations"]
     Web --> Identity
-    Identity --> Menu
+    Identity --> Menu["conversation.rs and menu.rs: typed choices and decisions"]
     Identity --> Proof["cardano/address.rs and proof.rs: ownership verification"]
     App --> Trades["TradeStore and workflow.rs rules"]
     App --> Signing["signing/service.rs: signing execution"]
@@ -79,19 +78,49 @@ assets. Presentation modules construct JSON and links; they cannot make an
 otherwise unavailable action executable. The public surface remains restricted
 A2A plus the identity and optional signing routes, not a raw Hydra proxy.
 
-`ConversationState` stores the current step and any inventory. It builds an
-`ActiveMenu` to resolve input and reuses that menu for display when the step
-stays the same. Only available choices resolve. Hidden entries keep their slots,
-so verifying an address hides choice 3 and leaves the remaining numbers intact.
+### Follow a menu choice
 
-The main menu uses `Menu<UserAction>`. The asset menu uses `Menu<AssetAction>`,
-so its numbers refer only to assets or Back.
+Start in [`Application::menu`](../src/application.rs). It calls
+[`IdentitySessions::resolve_menu`](../src/identity/sessions.rs) to find the
+session by token and check the conversation context. While holding the session
+lock, it calls [`session.state.handle(input, verified)`](../src/conversation.rs).
+
+| Input | What reads it | What happens |
+| --- | --- | --- |
+| No input | `ConversationState::menu` | Show the current prompt and options. |
+| Main menu number | `main_menu(verified).resolve(input)` | Return the enabled option's `MenuDecision` directly. Choice 8 sets the state to `LoadingInventory` while the application queries Hydra. |
+| Asset number | `asset_menu(inventory).resolve(input)` | Create a draft with the selected asset ID and available balance. The numbered Back option returns to the main menu. |
+| Quantity | `parse_quantity(available, input)` | Save a valid amount in `EnterQuantity`. After that, `next` opens `EnterAdaPrice`. |
+| ADA total | `parse_ada(input)` | Convert decimal ADA to integer lovelace and open `Review` with both amounts. |
+| `back` in a draft | `ConversationState::handle` | Move from review to price, price to quantity, or quantity to the asset list. |
+
+`CreatingOffer` owns the inventory and an optional draft. With `draft: None`
+it shows the asset list. Once selected, `OfferDraft` owns the asset ID, the
+selected balance from that snapshot and the current `OfferStep`. Only quantity
+entry can lack a quantity. Review always has a quantity and a total.
+Invalid edits leave the step unchanged. `MenuView::draft` reads that same step
+to build each prompt, including when the client sends no input.
+
+The main menu and asset menu share [`Menu::resolve`](../src/conversation/menu.rs).
+Only enabled options carry an action. Hidden entries keep their slots so
+verifying an address hides choice 3 and leaves the remaining numbers intact.
+The same input, such as `5`, can mean a funds query, an asset number or five
+units. Only the current prompt determines which meaning applies.
+
+`resolve_menu` returns `(decision, reply)` and releases the lock. The decision
+tells the application whether it needs to query Hydra or the trade store.
+The [`MenuReply`](../src/conversation/reply.rs) already contains the prompt,
+options, identity and session token. The application fills in `reply.content`
+when a query has a result to display. For choice 8, `load.finish` checks the
+session again, stores the inventory and replaces the loading prompt in
+`reply.menu`. The A2A handler serializes the reply directly. The decision and
+the private draft stay inside the adapter.
 
 ## Where to change what
 
 | Feature | Decisions and invariants | Effects and coordination | Presentation or wire format |
 | --- | --- | --- | --- |
-| Menu and funds | [`conversation.rs`](../src/conversation.rs), [`conversation/menu.rs`](../src/conversation/menu.rs) | [`application.rs`](../src/application.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) | [`agent_api.rs`](../src/agent_api.rs), [`agent_api/presentation.rs`](../src/agent_api/presentation.rs) |
+| Menu and funds | [`conversation.rs`](../src/conversation.rs), [`conversation/menu.rs`](../src/conversation/menu.rs) | [`application.rs`](../src/application.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) | [`agent_api.rs`](../src/agent_api.rs), [`conversation/reply.rs`](../src/conversation/reply.rs) |
 | Identity | [`identity.rs`](../src/identity.rs), [`cardano/address.rs`](../src/cardano/address.rs), [`cardano/proof.rs`](../src/cardano/proof.rs) | [`identity/sessions.rs`](../src/identity/sessions.rs) | [`identity/web.rs`](../src/identity/web.rs), [`identity/sessions.rs`](../src/identity/sessions.rs) (serializable views) |
 | Trade state | [`workflow.rs`](../src/workflow.rs) | [`trade_store.rs`](../src/trade_store.rs) | A2A presentation; trade actions remain disabled |
 | Asset identity and amounts | [`cardano/assets.rs`](../src/cardano/assets.rs), [`assets.rs`](../src/assets.rs) | Head queries through `HydraClient` | [`cardano/information.rs`](../src/cardano/information.rs), [`cardano/utxo.rs`](../src/cardano/utxo.rs) |
@@ -144,7 +173,7 @@ concrete transaction ID.
 
 `assets.rs` aggregates quantities by Cardano `AssetId`, with checked arithmetic.
 `OfferInventory` keeps the verified owner, Head ID and ordered balances together
-for the lifetime of the asset menu.
+for the lifetime of the offer draft.
 
 This separation is inside one Cargo package. There is no generic ledger trait,
 generic node client or runtime plugin system. Future support for Hydra on other
@@ -157,7 +186,7 @@ current executable and wallet flows support Cardano only.
 credential and input. The session resolves a typed menu decision using the
 conversation rules. Only a verified funds decision can start the query; the
 application rechecks the session before querying the open Head and filtered
-UTxOs. The presenter renders the result in the existing `address/l1/l2` shape.
+UTxOs. `MenuContent::funds` packages the result in the existing `address/l1/l2` shape.
 L1 remains `notConfigured`; an L2 failure never becomes an empty balance.
 
 **Verify an address:** the session issues a bound browser challenge. The browser
@@ -181,9 +210,9 @@ endpoint; there is no direct Cardano-node socket connection.
 
 ## Current scope and invariants
 
-A verified user can open the asset menu with choice 8 and go Back. The session
+A verified user can draft and review a sale for ADA with choice 8. The session
 allows one inventory query at a time. Cancellation or failure restores the main
-menu. Asset selection, offer publication, settlement, deposits and withdrawals
+menu. Fill rules, offer publication, settlement, deposits and withdrawals
 remain unfinished.
 
 The optional signing session in the Rust library is separate from identity

@@ -7,8 +7,7 @@ mod sessions;
 mod web;
 
 pub(crate) use sessions::{
-    IdentityError, IdentitySessions, IdentityView, MenuSession, VerificationLink,
-    VerifiedParticipant,
+    IdentityError, IdentitySessions, IdentityView, VerificationLink, VerifiedParticipant,
 };
 
 pub(crate) struct OwnershipChallenge {

@@ -1,32 +1,25 @@
 //! Typed choices shared by input resolution and presentation.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Availability {
-    Available,
+pub(super) enum Availability<Action> {
+    Available(Action),
     Unavailable(&'static str),
     Todo(&'static str),
 }
 
-impl Availability {
-    pub(crate) fn is_available(self) -> bool {
-        matches!(self, Self::Available)
-    }
-}
-
-pub(crate) struct MenuEntry<Action> {
-    pub action: Action,
+pub(super) struct MenuEntry<Action> {
     pub description: String,
-    pub availability: Availability,
+    pub availability: Availability<Action>,
 }
 
-pub(crate) struct Menu<Action> {
+pub(super) struct Menu<Action> {
     pub prompt: &'static str,
     // Hidden slots keep their numbers when the participant verifies an address.
     entries: Vec<Option<MenuEntry<Action>>>,
 }
 
 impl<Action> Menu<Action> {
-    pub(crate) fn new(
+    pub(super) fn new(
         prompt: &'static str,
         entries: impl IntoIterator<Item = Option<MenuEntry<Action>>>,
     ) -> Self {
@@ -36,14 +29,17 @@ impl<Action> Menu<Action> {
         }
     }
 
-    pub(crate) fn items(&self) -> impl Iterator<Item = (usize, &MenuEntry<Action>)> {
+    pub(super) fn into_items(self) -> impl Iterator<Item = (usize, MenuEntry<Action>)> {
         self.entries
-            .iter()
+            .into_iter()
             .enumerate()
-            .filter_map(|(index, entry)| Some((index + 1, entry.as_ref()?)))
+            .filter_map(|(index, entry)| Some((index + 1, entry?)))
     }
 
-    pub(crate) fn resolve(&self, input: &str) -> Option<&Action> {
+    pub(super) fn resolve(&self, input: &str) -> Option<Action>
+    where
+        Action: Copy,
+    {
         let input = input.trim();
         if input.is_empty()
             || input.starts_with('0')
@@ -53,7 +49,10 @@ impl<Action> Menu<Action> {
         }
         let number = input.parse::<usize>().ok()?;
         let entry = self.entries.get(number.checked_sub(1)?)?.as_ref()?;
-        entry.availability.is_available().then_some(&entry.action)
+        match entry.availability {
+            Availability::Available(action) => Some(action),
+            Availability::Unavailable(_) | Availability::Todo(_) => None,
+        }
     }
 }
 
@@ -62,7 +61,7 @@ mod tests {
     use super::*;
     use crate::{
         cardano::AssetId,
-        conversation::{AssetAction, UserAction, main_menu},
+        conversation::{AssetAction, MenuDecision, main_menu},
     };
 
     #[test]
@@ -73,38 +72,41 @@ mod tests {
             "Choose an asset:",
             [
                 Some(MenuEntry {
-                    action: AssetAction::Select(first.clone()),
                     description: "First asset: 10".into(),
-                    availability: Availability::Available,
+                    availability: Availability::Available(AssetAction::Select(&first, 10)),
                 }),
                 Some(MenuEntry {
-                    action: AssetAction::Select(second.clone()),
                     description: "Second asset: 20".into(),
-                    availability: Availability::Available,
+                    availability: Availability::Available(AssetAction::Select(&second, 20)),
                 }),
                 Some(MenuEntry {
-                    action: AssetAction::Back,
                     description: "Back to main menu".into(),
-                    availability: Availability::Available,
+                    availability: Availability::Available(AssetAction::Back),
                 }),
             ],
         );
 
         assert_eq!(asset_menu.prompt, "Choose an asset:");
-        assert_eq!(asset_menu.resolve("1"), Some(&AssetAction::Select(first)));
-        assert_eq!(asset_menu.resolve("2"), Some(&AssetAction::Select(second)));
-        assert_eq!(asset_menu.resolve("3"), Some(&AssetAction::Back));
+        assert_eq!(
+            asset_menu.resolve("1"),
+            Some(AssetAction::Select(&first, 10))
+        );
+        assert_eq!(
+            asset_menu.resolve("2"),
+            Some(AssetAction::Select(&second, 20))
+        );
+        assert_eq!(asset_menu.resolve("3"), Some(AssetAction::Back));
         assert_eq!(asset_menu.resolve("4"), None);
         assert_eq!(
             main_menu(false).resolve("1"),
-            Some(&UserAction::ViewHeadStatus)
+            Some(MenuDecision::ViewHeadStatus)
         );
     }
 
     #[test]
     fn empty_menu_has_no_resolvable_choices() {
         let menu = Menu::<AssetAction>::new("No assets available", []);
-        assert_eq!(menu.items().count(), 0);
         assert_eq!(menu.resolve("1"), None);
+        assert_eq!(menu.into_items().count(), 0);
     }
 }

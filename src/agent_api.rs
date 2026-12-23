@@ -1,5 +1,3 @@
-mod presentation;
-
 use crate::{
     HydraClient,
     application::{Application, ApplicationError},
@@ -59,7 +57,7 @@ impl AgentExecutor for Application {
                         .menu(&ctx.context_id, session_token.as_deref(), input.as_deref())
                         .await
                         .map_err(application_error)?;
-                    serde_json::to_value(presentation::menu(&reply))
+                    serde_json::to_value(reply)
                 }
             }
             .map_err(|error| A2AError::internal(error.to_string()))?;
@@ -107,7 +105,7 @@ fn menu_skill() -> AgentSkill {
     AgentSkill {
         id: "menu".to_string(),
         name: "Trade menu".to_string(),
-        description: "View Head status, browse offers, verify an address and view its Head funds through numbered actions. Copy server-provided labels exactly. Show unavailable actions with their reason or TODO. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
+        description: "View Head status, browse offers, verify an address, view its Head funds and review a private draft for a token sale in ADA. Copy server-provided labels exactly. Show unavailable actions with their reason or TODO. Preserve sessionToken and contextId. Forward user input unchanged. Never request private keys."
             .to_string(),
         tags: vec!["hydra".to_string(), "menu".to_string()],
         examples: Some(vec![
@@ -183,9 +181,4 @@ fn decode_request(message: &a2a::Message) -> Result<AgentRequest, A2AError> {
         }
         _ => Err(A2AError::invalid_params("JSON data part is required")),
     }
-}
-
-#[cfg(test)]
-pub(crate) fn menu_session_for_test(session: &crate::identity::MenuSession) -> serde_json::Value {
-    serde_json::to_value(presentation::menu_session(session)).expect("serialize menu session")
 }

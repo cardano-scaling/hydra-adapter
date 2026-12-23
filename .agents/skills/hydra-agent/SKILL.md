@@ -1,11 +1,9 @@
 ---
 name: hydra-agent
 description: >-
-  Use a running Hydra adapter through its A2A API to show the numbered menu,
-  connect and verify a user's Cardano address, view its L2 funds, read Head state,
-  and check an operator-prepared transaction's signing status. Use for interacting with the
-  service, not developing or deploying it. Deposits, withdrawals and trading are not yet
-  available through the agent workflow.
+  Use a running Hydra adapter through its A2A API to display the current menu,
+  relay user input and explain returned results. Covers address verification,
+  Head state, funds and prepared signing status. Use for service interaction only.
 ---
 
 # Hydra agent
@@ -58,10 +56,10 @@ imply that the user has funds.
   that the API contract has changed. Read reference documents only when needed.
 - Use a direct HTTP tool. When using a shell, send the request and decode its
   response in one tool call. Do not open a browser just to call the A2A API.
-- Make one menu request per user selection. Each response already includes the
-  updated menu; do not fetch it again or add unrequested status/funds queries.
+- Send each menu input once. The response includes the updated menu.
+  Do not fetch it again or add unrequested queries.
 - Display the result and returned menu concisely after the request succeeds.
-  A routine numeric choice does not need a new plan or repeated explanations.
+  A routine reply does not need a new plan or repeated explanations.
 - On a connection or HTTP failure, report it promptly. Do not loop through
   retries, alternate URLs, or document reloads to conceal an unavailable service.
 
@@ -92,11 +90,11 @@ exists in a tool-orchestration runtime.
 Read results from `message.parts[0].data`. Retain the response's
 `message.contextId` and data's `sessionToken` for this user and service. On later
 menu requests put `contextId` inside `message`, and `sessionToken` inside the
-data part. Use a new message ID for each request. For example, the data part for
-a user who entered `1` is:
+data part. Use a fresh message ID. Replace the input placeholder with the
+user’s exact reply, encoded as a JSON string.
 
 ```json
-{"operation":"menu","input":"1","sessionToken":"REPLACE_WITH_SESSION_TOKEN"}
+{"operation":"menu","input":"REPLACE_WITH_USER_INPUT","sessionToken":"REPLACE_WITH_SESSION_TOKEN"}
 ```
 
 Use exactly one JSON data part, not a text part or JSON-RPC envelope. Do not add
@@ -104,49 +102,41 @@ Use exactly one JSON data part, not a text part or JSON-RPC envelope. Do not add
 rejected. Check HTTP status and the A2A error envelope before reading a result;
 an error is not an empty balance, empty offer list, or successful action.
 
-## Preserve the session and numbered workflow
+## Follow the current menu
 
-- Keep the token private in working context; do not print it in user replies,
-  put it in URLs, write it to shared notes, or reuse it for another user/host.
-  It is a bearer credential; `contextId` alone is not authentication.
-- Display the returned `prompt` and copy each option's server-provided `label`
-  verbatim, for example `[5] View my funds`. Do not add another number or rewrite
-  the label. On older deployments without `label`, use `[{number}] {description}`
-  with the exact returned values.
-  Use the current options rather than constructing a buyer/seller menu yourself.
-  Render each choice as a bullet with its complete label in bold, for example
-  `- **[5] View my funds**`. Put unavailable reasons or TODO text after the bold
-  label. Do not use a code block, which removes bold formatting, or a Markdown
-  ordered list, which can renumber the displayed actions.
-  Preserve the number in each label; never derive it from the option's list position
-  or close gaps after an option disappears. After verification, the numbers
-  begin 1, 2, 4, 5: Check address status remains 4 and View my funds remains 5.
-  Menu numbers select actions, not trade IDs or asset identifiers.
-- Forward action-selection input unchanged as a JSON string with the existing
-  session. Do not extract `1` from `1 please`, translate prose into an action,
-  or send a JSON number. The service rejects invalid selections by returning
-  the menu and an error; show both without taking another action.
-- Answer explanatory questions without triggering an action. Stop or pause
-  when asked. Do not interpret "done" as a request to choose another number.
-- Omitting the token creates a new guest session. If it is lost, expired, or
-  invalid after a restart, explain that the verified identity cannot be
-  recovered. Start a fresh session when the user wants to reconnect, and verify
-  again. Never silently switch identities. Sessions expire after eight hours.
+- Use only the latest response for this session. Show any result or `error`,
+  then display `prompt` even when `options` is empty. Wait for the user's reply.
+- Show each returned option in order as a bullet with its full `label` in bold.
+  If an older server omits `label`, use `[{number}] {description}` with the
+  returned values. Preserve gaps in numbering. Never renumber options or add
+  choices. The same input can mean different things at different prompts.
+- For `available: false`, show the returned `reason` or `todo` after the bold
+  label and mark the option unavailable. Never offer to execute it.
+- Forward the user's intended menu input unchanged as a string. The server
+  interprets it in the current session. Do not extract a number from prose,
+  convert amounts, choose a command or advance the interaction on your own.
+- Answer explanatory questions without sending menu input. Stop or pause when
+  asked. Do not treat an acknowledgement as a selection.
+- Report only outcomes the service confirms. A draft or review does not imply
+  publication, reservation of funds or signing. Offer IDs in `offers` are
+  separate from Head holdings. Do not bypass the menu by calling hydra-node,
+  `/v1/*`, raw submission routes or browser proof endpoints.
 
-The menu includes 1 View Head status, 2 Browse trade offers, 3 Connect address,
-4 Check address status, and 5 View my funds. Choice 3 disappears after
-verification; choice 5 then becomes available. Always use the returned menu:
-older deployments may use different numbers. Show entries with `available: false` as unavailable,
-including their reason or `TODO: {todo}`. They are not executable actions.
-Browse returns offer IDs, currently an empty list on a fresh server. These are
-not Head holdings. Publishing/accepting offers, deposits and swap building are
-not implemented through A2A. Do not invent operations or bypass the workflow by
-calling hydra-node, `/v1/*`, raw submission routes, or browser proof endpoints.
+## Preserve the session
+
+Keep `sessionToken` private. Never print it in user replies, put it in URLs,
+write it to shared notes or reuse it for another user or service. It is a
+bearer credential. `contextId` alone does not authenticate a session.
+
+Omitting the token creates a guest session. If the token is lost, expired or
+invalid after a restart, explain that the verified identity cannot be recovered.
+Start a fresh session only when the user wants to reconnect and verify again.
+Each session is bound to at most one address. Never silently switch identities.
 
 ## Address verification
 
-When choice 3 returns `verificationUrl`, check that its origin matches the
-service and give the link only to this user. The user opens it themselves,
+When the response includes `verificationUrl`, check that its origin matches
+the service and give the link only to this user. The user opens it themselves,
 selects Browser wallet or Cardano CLI key file, supplies their address, reviews
 the ownership challenge, and signs in their browser. This signs a message, not a transaction;
 it neither moves funds nor authorizes later spending.
@@ -156,23 +146,20 @@ wallet backups. Do not operate the signing page, invoke wallet signing, or
 generate/submit ownership proofs on the user's behalf. A CLI file is selected
 locally by the user in the browser, not uploaded to the agent.
 
-After the link and brief verification instructions, display the menu returned
-in the same response. Do not add a separate instruction to return and enter a number;
-the menu already offers the status check. Wait for the user's selection.
+After sharing the link and brief verification instructions, display the prompt
+and options from the same response. Wait for the user's input.
 
-Only report an address as verified when the service returns
-`identity.status: "verified"`; show its
-address and network. A user's statement that signing succeeded is not server
-confirmation. One address is bound per session. Verification links expire after
-five minutes; cancelled/expired requests can be renewed with choice 3 using the
-same session. Browser link tokens are distinct from the agent session token.
+Only report a verified address when `identity.status` is `verified`. Show the
+returned address and network. A user's statement that signing succeeded is
+insufficient confirmation. Use `verificationExpiresAt` for the link expiry.
+If verification expires or is cancelled, follow the current menu in the same
+session. Browser link tokens are distinct from the agent session token.
 
 ## Head state and optional prepared signing
 
-Choice 1 queries Head status without requiring address verification. Read the
-returned `head`: when `status` is `available`, report `state` and `headId`;
-when `unavailable`, report the error without treating it as a Head state.
-Display the returned menu afterwards. Do not infer balances or permission to trade.
+When the response includes `head`, check `head.status`. For `available`, report
+`state` and `headId`. For `unavailable`, report the error. Do not infer balances
+or permission to trade from the Head state.
 
 For an explicit Head query outside the menu, the data part
 `{"operation":"head-state"}` remains available and needs no session token.
@@ -190,10 +177,10 @@ and [address verification](https://raw.githubusercontent.com/cardano-scaling/hyd
 If the deployed service differs from this contract, report the incompatibility
 rather than guessing a different endpoint or treating planned features as live.
 
-## View funds
+## Display returned funds
 
-For choice 5, use the existing verified session. Display the returned address
-and L1/L2 statuses separately. `l1.status: "notConfigured"` means L1 is unknown,
+When the response includes `funds`, show the returned address and the L1 and
+L2 statuses separately. `l1.status: "notConfigured"` means L1 is unknown,
 not empty. Only `l2.status: "available"` supplies UTxOs; show transaction inputs,
 ADA amounts and tokens. Convert lovelace to ADA exactly (1,000,000 lovelace per
 ADA); preserve token quantities and policy/hex asset identifiers without

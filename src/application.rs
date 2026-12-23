@@ -1,8 +1,11 @@
 //! Application orchestration. Decisions are typed; transport rendering lives elsewhere.
 use crate::{
-    HeadInformation, HeadStateKind, HydraClient, QueryError, UtxoFilter, UtxoInformation,
-    conversation::MenuDecision,
-    identity::{IdentityError, IdentitySessions, MenuSession, VerifiedParticipant},
+    HeadInformation, HeadStateKind, HydraClient, QueryError, UtxoFilter,
+    conversation::{
+        MenuDecision,
+        reply::{L2Funds, MenuContent, MenuReply},
+    },
+    identity::{IdentityError, IdentitySessions, VerifiedParticipant},
     offer::OfferInventory,
     signing::{SigningSession, SigningStatus},
     trade_store::TradeStore,
@@ -25,25 +28,10 @@ pub(crate) enum ApplicationError {
     SigningNotConfigured,
 }
 
-pub(crate) struct HeadFunds {
-    pub head: HeadInformation,
-    pub outputs: UtxoInformation,
-}
-
-pub(crate) enum MenuContent {
-    None,
-    Head(Result<HeadInformation, QueryError>),
-    Offers(Vec<TradeId>),
-    Funds {
-        address: String,
-        result: Result<HeadFunds, QueryError>,
-    },
-    InventoryUnavailable(QueryError),
-}
-
-pub(crate) struct MenuReply {
-    pub session: MenuSession,
-    pub content: MenuContent,
+impl From<IdentityError> for ApplicationError {
+    fn from(error: IdentityError) -> Self {
+        Self::Identity(error)
+    }
 }
 
 impl Application {
@@ -78,54 +66,47 @@ impl Application {
         credential: Option<&str>,
         input: Option<&str>,
     ) -> Result<MenuReply, ApplicationError> {
-        let mut session = self
-            .identities
-            .resolve_menu(context, credential, input)
-            .map_err(ApplicationError::Identity)?;
-        let content = match &session.decision {
-            MenuDecision::ViewHeadStatus => MenuContent::Head(self.client.head().await),
-            MenuDecision::BrowseOffers => MenuContent::Offers(offer_ids(&self.trades)?),
-            MenuDecision::ViewFunds(participant) => {
-                // Recheck session lifetime immediately before starting an external query.
-                let address = self
-                    .identities
-                    .verified_address(context, &session.token)
-                    .map_err(ApplicationError::Identity)?;
-                debug_assert_eq!(address, participant.address);
-                let result = self.funds(&address).await;
-                MenuContent::Funds { address, result }
+        let (decision, mut reply) = self.identities.resolve_menu(context, credential, input)?;
+        match decision {
+            MenuDecision::ShowMenu | MenuDecision::ConnectAddress => {}
+            MenuDecision::ViewHeadStatus => {
+                reply.content = Some(MenuContent::Head(self.head().await.into()));
             }
-            MenuDecision::CreateOffer(participant) => {
-                let load = self
-                    .identities
-                    .guard_inventory_load(context, &session.token);
-                // Recheck session lifetime immediately before starting an external query.
-                let address = self
-                    .identities
-                    .verified_address(context, &session.token)
-                    .map_err(ApplicationError::Identity)?;
-                debug_assert_eq!(address, participant.address);
-                let result = self.offer_inventory(participant.clone()).await;
-                let (inventory, content) = match result {
-                    Ok(inventory) => (Some(inventory), MenuContent::None),
-                    Err(error) => (None, MenuContent::InventoryUnavailable(error)),
-                };
-                session.menu = load.finish(inventory).map_err(ApplicationError::Identity)?;
-                content
+            MenuDecision::BrowseOffers => {
+                reply.content = Some(MenuContent::Offers(offer_ids(&self.trades)?));
             }
-            MenuDecision::ShowMenu
-            | MenuDecision::RejectInput
-            | MenuDecision::ConnectAddress
-            | MenuDecision::BackToMainMenu => MenuContent::None,
-        };
-        Ok(MenuReply { session, content })
+            MenuDecision::ViewFunds => {
+                let owner = self
+                    .identities
+                    .verified_participant(context, &reply.token)?;
+                let result = self.funds(&owner.address).await;
+                reply.content = Some(MenuContent::funds(owner.address, result));
+            }
+            MenuDecision::CreateOffer => {
+                let load = self.identities.guard_inventory_load(context, &reply.token);
+                let owner = self
+                    .identities
+                    .verified_participant(context, &reply.token)?;
+                match self.offer_inventory(owner).await {
+                    Ok(inventory) => reply.menu = load.finish(Some(inventory))?,
+                    Err(error) => {
+                        reply.menu = load.finish(None)?;
+                        reply.content = Some(MenuContent::inventory_unavailable(error));
+                    }
+                }
+            }
+        }
+        Ok(reply)
     }
 
-    async fn funds(&self, address: &str) -> Result<HeadFunds, QueryError> {
+    async fn funds(&self, address: &str) -> Result<L2Funds, QueryError> {
         let head = self.open_head().await?;
         let filter = UtxoFilter::new(Some(address), None)?;
         let outputs = self.client.utxos(&filter).await?;
-        Ok(HeadFunds { head, outputs })
+        Ok(L2Funds {
+            head_id: head.head_id,
+            utxos: outputs.utxos,
+        })
     }
 
     async fn open_head(&self) -> Result<HeadInformation, QueryError> {

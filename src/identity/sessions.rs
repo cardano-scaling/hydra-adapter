@@ -2,7 +2,10 @@ use super::{OwnershipChallenge, ParticipantAddress};
 use crate::{
     cardano::proof::OwnershipProof,
     config::{Network, ServiceEndpoint},
-    conversation::{ActiveMenu, ConversationState, MenuDecision},
+    conversation::{
+        ConversationState, MenuDecision,
+        reply::{MenuReply, MenuView},
+    },
     offer::OfferInventory,
     workflow::ParticipantId,
 };
@@ -20,7 +23,7 @@ const MAX_SESSIONS: usize = 1024;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VerifiedParticipant {
     pub participant_id: ParticipantId,
@@ -44,14 +47,6 @@ pub(crate) struct VerificationLink {
     pub url: String,
     #[serde(rename = "verificationExpiresAt")]
     pub expires_at: u64,
-}
-
-pub(crate) struct MenuSession {
-    pub token: String,
-    pub identity: IdentityView,
-    pub decision: MenuDecision,
-    pub menu: ActiveMenu,
-    pub verification: Option<VerificationLink>,
 }
 
 #[derive(Serialize)]
@@ -95,7 +90,7 @@ impl InventoryLoadGuard<'_> {
     pub(crate) fn finish(
         mut self,
         inventory: Option<OfferInventory>,
-    ) -> Result<ActiveMenu, IdentityError> {
+    ) -> Result<MenuView, IdentityError> {
         let menu = self
             .sessions
             .finish_inventory_load(self.context, self.token, inventory)?;
@@ -126,6 +121,21 @@ struct Session {
     expires_at: Instant,
     verification: Verification,
     state: ConversationState,
+}
+
+impl Session {
+    fn participant(&self, network: Network) -> Result<VerifiedParticipant, IdentityError> {
+        let Verification::Verified { address, .. } = &self.verification else {
+            return Err(IdentityError::Invalid("Verify an address first".into()));
+        };
+        Ok(VerifiedParticipant {
+            participant_id: self.participant_id,
+            address: address
+                .to_bech32()
+                .map_err(|_| IdentityError::Unavailable)?,
+            network,
+        })
+    }
 }
 
 enum Verification {
@@ -172,7 +182,7 @@ impl IdentitySessions {
         context: &str,
         credential: Option<&str>,
         input: Option<&str>,
-    ) -> Result<MenuSession, IdentityError> {
+    ) -> Result<(MenuDecision, MenuReply), IdentityError> {
         if context.len() > 256 || credential.is_some_and(|token| token.len() != 32) {
             return Err(IdentityError::Invalid(
                 "Invalid session or conversation context".into(),
@@ -209,17 +219,19 @@ impl IdentitySessions {
                     "Invalid or expired session token or conversation context".into(),
                 )
             })?;
-        let verified = match &session.verification {
-            Verification::Verified { address, .. } => Some(VerifiedParticipant {
-                participant_id: session.participant_id,
-                address: address
-                    .to_bech32()
-                    .map_err(|_| IdentityError::Unavailable)?,
-                network: self.network,
-            }),
-            _ => None,
+        // Resolve the address before changing state. A failed conversion must
+        // never leave the session waiting for an inventory request.
+        let mut identity = match &session.verification {
+            Verification::NotStarted => IdentityView::NotConnected,
+            Verification::Pending { expires_at, .. } if now >= *expires_at => IdentityView::Expired,
+            Verification::Pending { .. } => IdentityView::Pending,
+            Verification::Cancelled { .. } => IdentityView::Cancelled,
+            Verification::Verified { .. } => {
+                IdentityView::Verified(session.participant(self.network)?)
+            }
         };
-        let (decision, menu) = session.state.handle(input, verified.as_ref());
+        let verified = matches!(identity, IdentityView::Verified(_));
+        let (decision, menu) = session.state.handle(input, verified);
 
         let verification = if matches!(decision, MenuDecision::ConnectAddress) {
             let existing = matches!(&session.verification, Verification::Pending { expires_at, .. } if now < *expires_at);
@@ -245,6 +257,7 @@ impl IdentitySessions {
             else {
                 return Err(IdentityError::Unavailable);
             };
+            identity = IdentityView::Pending;
             Some(VerificationLink {
                 url: format!("{}/identity/{token}/", self.origin),
                 expires_at: *expires_unix,
@@ -252,22 +265,16 @@ impl IdentitySessions {
         } else {
             None
         };
-        let identity = match &session.verification {
-            Verification::NotStarted => IdentityView::NotConnected,
-            Verification::Pending { expires_at, .. } if now >= *expires_at => IdentityView::Expired,
-            Verification::Pending { .. } => IdentityView::Pending,
-            Verification::Cancelled { .. } => IdentityView::Cancelled,
-            Verification::Verified { .. } => {
-                IdentityView::Verified(verified.ok_or(IdentityError::Unavailable)?)
-            }
-        };
-        Ok(MenuSession {
-            token,
-            identity,
+        Ok((
             decision,
-            menu,
-            verification,
-        })
+            MenuReply {
+                token,
+                identity,
+                menu,
+                verification,
+                content: None,
+            },
+        ))
     }
 
     pub(crate) fn guard_inventory_load<'a>(
@@ -288,7 +295,7 @@ impl IdentitySessions {
         context: &str,
         credential: &str,
         inventory: Option<OfferInventory>,
-    ) -> Result<ActiveMenu, IdentityError> {
+    ) -> Result<MenuView, IdentityError> {
         let mut sessions = self.lock()?;
         let session = sessions
             .get_mut(credential)
@@ -300,44 +307,29 @@ impl IdentitySessions {
                 "No inventory request in progress".into(),
             ));
         }
-        let Verification::Verified { address, .. } = &session.verification else {
-            return Err(IdentityError::Invalid("Verify an address first".into()));
-        };
+        let participant = session.participant(self.network)?;
         let Some(inventory) = inventory else {
             session.state.inventory_load_failed();
-            return Ok(session.state.active_menu(true));
+            return Ok(session.state.menu(true));
         };
-        let owner = inventory.owner();
-        let address = address
-            .to_bech32()
-            .map_err(|_| IdentityError::Unavailable)?;
-
-        if owner.participant_id != session.participant_id
-            || owner.address != address
-            || owner.network != self.network
-        {
+        if inventory.owner() != &participant {
             return Err(IdentityError::Invalid("Inventory owner mismatch".into()));
         }
-        session.state = ConversationState::AssetMenu(inventory);
-        Ok(session.state.active_menu(true))
+        session.state = ConversationState::choose_asset(inventory);
+        Ok(session.state.menu(true))
     }
 
-    pub(crate) fn verified_address(
+    pub(crate) fn verified_participant(
         &self,
         context: &str,
         credential: &str,
-    ) -> Result<String, IdentityError> {
+    ) -> Result<VerifiedParticipant, IdentityError> {
         let sessions = self.lock()?;
         let session = sessions
             .get(credential)
             .filter(|session| session.context_id == context && Instant::now() < session.expires_at)
             .ok_or_else(|| IdentityError::Invalid("Invalid or expired session".into()))?;
-        match &session.verification {
-            Verification::Verified { address, .. } => {
-                address.to_bech32().map_err(|_| IdentityError::Unavailable)
-            }
-            _ => Err(IdentityError::Invalid("Verify an address first".into())),
-        }
+        session.participant(self.network)
     }
 
     fn pending<'a>(

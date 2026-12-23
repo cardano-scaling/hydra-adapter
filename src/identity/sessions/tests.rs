@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent_api::menu_session_for_test;
 use crate::config::Network as SigningNetwork;
 use serde_json::Value;
 
@@ -12,7 +11,7 @@ impl IdentitySessions {
         input: Option<&str>,
     ) -> Result<Value, IdentityError> {
         self.resolve_menu(context, credential, input)
-            .map(|session| menu_session_for_test(&session))
+            .map(|(_, reply)| serde_json::to_value(reply).expect("serialize menu reply"))
     }
 
     fn challenge(&self, token: &str, address: &str) -> Result<Value, IdentityError> {
@@ -384,6 +383,40 @@ fn verified_seller() -> (IdentitySessions, String) {
 }
 
 #[test]
+fn funds_and_inventory_queries_use_the_verified_session_participant() {
+    let (sessions, token) = verified_seller();
+    let expected = sessions.verified_participant("seller", &token).unwrap();
+    for (input, decision) in [
+        ("5", MenuDecision::ViewFunds),
+        ("8", MenuDecision::CreateOffer),
+    ] {
+        let (action, guest) = sessions.resolve_menu("guest", None, Some(input)).unwrap();
+        assert_eq!(action, MenuDecision::ShowMenu);
+        assert!(guest.menu.error.is_some());
+        assert!(
+            sessions
+                .verified_participant("guest", &guest.token)
+                .is_err()
+        );
+
+        let (action, reply) = sessions
+            .resolve_menu("seller", Some(&token), Some(input))
+            .unwrap();
+        assert_eq!(action, decision);
+        let IdentityView::Verified(owner) = reply.identity else {
+            panic!("expected a verified participant");
+        };
+        assert_eq!(owner, expected);
+        assert_eq!(
+            sessions
+                .verified_participant("seller", &reply.token)
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn inventory_load_blocks_duplicate_requests_and_can_retry_after_failure() {
     let (sessions, token) = verified_seller();
     let create = || {
@@ -391,22 +424,21 @@ fn inventory_load_blocks_duplicate_requests_and_can_retry_after_failure() {
             .resolve_menu("seller", Some(&token), Some("8"))
             .unwrap()
     };
-    assert!(matches!(create().decision, MenuDecision::CreateOffer(_)));
+    assert_eq!(create().0, MenuDecision::CreateOffer);
     let load = sessions.guard_inventory_load("seller", &token);
-    let duplicate = create();
-    assert!(matches!(duplicate.decision, MenuDecision::ShowMenu));
-    assert!(matches!(duplicate.menu, ActiveMenu::LoadingInventory));
-    let loading = menu_session_for_test(&duplicate);
+    let (decision, duplicate) = create();
+    assert_eq!(decision, MenuDecision::ShowMenu);
+    let loading = serde_json::to_value(duplicate).unwrap();
     assert_eq!(loading["prompt"], "Loading your assets...");
     assert_eq!(loading["options"], serde_json::json!([]));
     assert!(loading.get("error").is_none());
 
-    assert!(matches!(load.finish(None), Ok(ActiveMenu::Main(_))));
+    assert_eq!(load.finish(None).unwrap().prompt, "Select an action:");
     assert!(matches!(
         sessions.finish_inventory_load("seller", &token, None),
         Err(IdentityError::Invalid(_))
     ));
-    assert!(matches!(create().decision, MenuDecision::CreateOffer(_)));
+    assert_eq!(create().0, MenuDecision::CreateOffer);
 }
 
 #[tokio::test]
@@ -436,16 +468,13 @@ async fn cancelling_a_pending_inventory_request_allows_the_same_session_to_retry
         }
     };
     let duplicate = app.menu("seller", Some(&token), Some("8")).await.unwrap();
-    assert!(matches!(
-        duplicate.session.menu,
-        ActiveMenu::LoadingInventory
-    ));
+    assert_eq!(duplicate.menu.prompt, "Loading your assets...");
     drop(pending);
 
-    let retry = sessions
+    let (decision, _) = sessions
         .resolve_menu("seller", Some(&token), Some("8"))
         .unwrap();
-    assert!(matches!(retry.decision, MenuDecision::CreateOffer(_)));
+    assert_eq!(decision, MenuDecision::CreateOffer);
 }
 
 #[test]
@@ -456,7 +485,8 @@ fn rejected_inventory_owner_does_not_leave_the_session_loading() {
             .resolve_menu("seller", Some(&token), Some("8"))
             .unwrap()
     };
-    let MenuDecision::CreateOffer(mut owner) = create().decision else {
+    let (_, reply) = create();
+    let IdentityView::Verified(mut owner) = reply.identity else {
         panic!("expected a verified seller");
     };
     let load = sessions.guard_inventory_load("seller", &token);
@@ -470,7 +500,7 @@ fn rejected_inventory_owner_does_not_leave_the_session_loading() {
         load.finish(Some(inventory)),
         Err(IdentityError::Invalid(_))
     ));
-    assert!(matches!(create().decision, MenuDecision::CreateOffer(_)));
+    assert_eq!(create().0, MenuDecision::CreateOffer);
 }
 
 #[test]
@@ -478,17 +508,20 @@ fn funds_access_requires_a_verified_unexpired_session_in_the_same_context() {
     let sessions = setup();
     let key = SecretKey::from([22; 32]);
     let (token, browser) = begin(&sessions, "buyer");
-    assert!(sessions.verified_address("buyer", &token).is_err());
+    assert!(sessions.verified_participant("buyer", &token).is_err());
     let challenge = sessions.challenge(&browser, &address(&key)).unwrap();
     sessions
         .verify(&browser, &key_proof(&key, &challenge))
         .unwrap();
     assert_eq!(
-        sessions.verified_address("buyer", &token).unwrap(),
+        sessions
+            .verified_participant("buyer", &token)
+            .unwrap()
+            .address,
         address(&key)
     );
-    assert!(sessions.verified_address("seller", &token).is_err());
-    assert!(sessions.verified_address("buyer", &browser).is_err());
+    assert!(sessions.verified_participant("seller", &token).is_err());
+    assert!(sessions.verified_participant("buyer", &browser).is_err());
     sessions.lock().unwrap().get_mut(&token).unwrap().expires_at = Instant::now();
-    assert!(sessions.verified_address("buyer", &token).is_err());
+    assert!(sessions.verified_participant("buyer", &token).is_err());
 }

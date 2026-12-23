@@ -9,13 +9,12 @@ Unlike the [architecture graph](architecture.md), return paths are explicit.
 
 The session supplies the verified address. The client fetches the Head's UTxO response
 and filters its outputs locally before returning typed data to the application.
-The session builds a typed menu and resolves input against its available
-choices; the response presenter renders that same menu definition.
+The session uses the same menu definition to resolve input and build the reply.
 
 ```mermaid
 sequenceDiagram
     participant User as Agent or A2A client
-    participant API as A2A transport and presenter
+    participant API as A2A transport
     participant App as Application
     participant Identity as Identity sessions and menu rules
     participant Client as HydraClient transport
@@ -25,9 +24,9 @@ sequenceDiagram
     User->>API: Menu input 5, contextId, sessionToken
     API->>App: Decoded menu request
     App->>Identity: Resolve session and menu decision
-    Identity-->>App: Verified participant and ViewFunds decision
-    App->>Identity: Recheck session and obtain verified address
-    Identity-->>App: Address
+    Identity-->>App: ViewFunds decision and MenuReply
+    App->>Identity: Recheck session and obtain verified participant
+    Identity-->>App: Participant with verified address
     App->>Client: Read Head
     Client->>Node: GET /head
     Node-->>Client: Head state and identifier JSON
@@ -164,5 +163,6 @@ Prepared L1 signing uses the same signature collection, then posts to Hydra's
 it does not use the L2 confirmation observer shown above.
 
 For shutdown behavior and source-file navigation, see the
-[architecture guide](architecture.md). Choice 8 displays the asset inventory.
+[architecture guide](architecture.md). Choice 8 loads the asset inventory.
+The session handles asset selection, quantity edits, ADA entry and review locally.
 Publishing and settling an offer are still pending.

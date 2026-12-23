@@ -16,11 +16,11 @@ the complete two-party trading workflow is still under development. See the
 - [x] Read live Head state through A2A.
 - [x] Verify an address with a browser wallet or local Cardano CLI key file.
 - [x] List the verified address's L2 UTxOs, including ADA and tokens.
-- [x] Browse offer IDs (currently empty; creating offers is not available).
+- [x] Browse offer IDs. Verified users can draft and review a token sale for ADA.
 - [x] Hydra agent skill.
 - [ ] L1 funds and deposits.
 - [ ] Withdraw ADA and tokens to L1 (decommit).
-- [ ] Offers and buyer/seller trade actions.
+- [ ] Publish offers and support buyer and seller trade actions.
 - [ ] Swap building and signing by both participants.
 - [ ] Trade outcomes for both agents and A2A streaming updates.
 - [ ] Complete two-agent trading test.
@@ -94,10 +94,13 @@ It contains the request format and workflow, with direct links to additional
 instructions when needed. Open the service's menu and show its actual choices.
 
 Choose **1** for Head status, **2** to browse offers, **3** to verify an address,
-**4** to check verification, and **5** to view its L2 funds.
-Forward your menu number unchanged; unavailable
-choices and other text return the menu with an error. Follow the
-[address verification guide](docs/identity.md) for the wallet and key-file steps.
+**4** to check verification, and **5** to view its L2 funds. After verification,
+choose **8** to select an asset. Enter a whole quantity or type `all` for
+the displayed balance. Type `next`, then enter the total ADA you want for
+that quantity. For example, entering `5`, `next`, `2.5` requests 2.5 ADA
+for all five units together. Review the draft or type `back` to edit it.
+The draft stays in the session. It does not reserve funds or publish an offer.
+See the [address verification guide](docs/identity.md) for wallet and key-file steps.
 
 The agent must be able to reach the adapter URL. A remote agent's `127.0.0.1`
 is not your machine. Keep session tokens private. Verification proves control
