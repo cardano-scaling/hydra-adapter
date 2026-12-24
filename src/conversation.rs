@@ -40,7 +40,7 @@ enum OfferStep {
     },
     EnterAdaPrice {
         quantity: NonZeroU128,
-        previous: Option<Coin>,
+        requested_lovelace: Option<Coin>,
     },
     Review {
         quantity: NonZeroU128,
@@ -54,7 +54,7 @@ impl OfferDraft {
         self.step = match self.step {
             EnterQuantity { quantity } if input.eq_ignore_ascii_case("next") => EnterAdaPrice {
                 quantity: quantity.ok_or(MenuError::InvalidQuantity)?,
-                previous: None,
+                requested_lovelace: None,
             },
             EnterQuantity { .. } => {
                 let amount =
@@ -63,6 +63,13 @@ impl OfferDraft {
                     quantity: Some(amount),
                 }
             }
+            EnterAdaPrice {
+                quantity,
+                requested_lovelace,
+            } if input.eq_ignore_ascii_case("next") => Review {
+                quantity,
+                requested_lovelace: requested_lovelace.ok_or(MenuError::InvalidAdaPrice)?,
+            },
             EnterAdaPrice { quantity, .. } => Review {
                 quantity,
                 requested_lovelace: parse_ada(input).ok_or(MenuError::InvalidAdaPrice)?,
@@ -145,7 +152,7 @@ impl ConversationState {
                         } => {
                             offer.step = EnterAdaPrice {
                                 quantity,
-                                previous: Some(requested_lovelace),
+                                requested_lovelace: Some(requested_lovelace),
                             }
                         }
                     }

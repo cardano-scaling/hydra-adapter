@@ -1114,6 +1114,11 @@ async fn readable_asset_names_appear_in_offer_menus_and_drafts_but_funds_keep_he
             text.contains("\"HYDRA\"") && text.contains(&policy),
             "{text}"
         );
+        if input == "next" {
+            assert!(text.contains("Quantity 1."), "{text}");
+            assert!(text.contains("Enter the total in ADA"), "{text}");
+            assert!(!text.contains("1 units"), "{text}");
+        }
         if input == "5" {
             assert!(text.contains("4859445241"), "{text}");
             assert!(text.contains("Total requested 5 ADA"), "{text}");
@@ -1163,9 +1168,12 @@ async fn offer_review_is_editable_private_and_uses_the_original_inventory() {
     let quantity = enter(Some("3")).await;
     assert!(quantity["prompt"].as_str().unwrap().contains("next"));
     let price = enter(Some(" NeXt ")).await;
-    assert!(price["prompt"].as_str().unwrap().contains("total in ADA"));
+    let prompt = price["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Quantity 3"));
+    assert!(prompt.contains("Enter the total in ADA"));
+    assert!(!prompt.contains("Type next"));
     assert_eq!(enter(None).await, price);
-    for invalid in ["0", "all", "1.0000001", "-1", "not a number"] {
+    for invalid in ["next", "0", "all", "1.0000001", "-1", "not a number"] {
         let reply = enter(Some(invalid)).await;
         assert_eq!(reply["prompt"], price["prompt"]);
         assert!(reply["error"].as_str().unwrap().contains("ADA"));
@@ -1191,13 +1199,12 @@ async fn offer_review_is_editable_private_and_uses_the_original_inventory() {
     assert_eq!(enter(None).await, review);
 
     let editing = enter(Some("back")).await;
-    assert!(
-        editing["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("Previous total 2.5 ADA")
-    );
+    let prompt = editing["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Current total 2.5 ADA"));
+    assert!(prompt.contains("Type next to keep it or enter a new total"));
     assert_eq!(enter(Some("0")).await["prompt"], editing["prompt"]);
+    assert_eq!(enter(Some(" NeXt ")).await, review);
+    assert_eq!(enter(Some("back")).await, editing);
     let revised = enter(Some("0.000001")).await;
     assert!(
         revised["prompt"]
@@ -1205,13 +1212,24 @@ async fn offer_review_is_editable_private_and_uses_the_original_inventory() {
             .unwrap()
             .contains("Total requested 0.000001 ADA")
     );
-    enter(Some("back")).await;
+    let editing = enter(Some("back")).await;
+    assert!(
+        editing["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Current total 0.000001 ADA")
+    );
     assert_eq!(enter(Some("back")).await, quantity);
     enter(Some("all")).await;
     let price = enter(Some("next")).await;
     let prompt = price["prompt"].as_str().unwrap();
     assert!(prompt.contains("Quantity 7"));
-    assert!(!prompt.contains("Previous total"));
+    assert!(prompt.contains("Enter the total in ADA"));
+    assert!(!prompt.contains("Current total"));
+    assert!(!prompt.contains("Type next"));
+    let missing_price = enter(Some("next")).await;
+    assert_eq!(missing_price["prompt"], price["prompt"]);
+    assert!(missing_price["error"].as_str().unwrap().contains("ADA"));
     enter(Some("back")).await;
     assert_eq!(enter(Some("back")).await, assets);
     enter(Some("2")).await;

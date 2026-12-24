@@ -78,12 +78,19 @@ impl MenuView {
                     "{asset}. Available balance {available}. {instruction} Type back to choose another asset."
                 )
             }
-            OfferStep::EnterAdaPrice { quantity, previous } => {
-                let previous = previous
-                    .map(|amount| format!(" Previous total {} ADA.", format_ada(amount)))
-                    .unwrap_or_default();
+            OfferStep::EnterAdaPrice {
+                quantity,
+                requested_lovelace,
+            } => {
+                let instruction = match requested_lovelace {
+                    None => "Enter the total in ADA, for example 2.5.".into(),
+                    Some(amount) => format!(
+                        "Current total {} ADA. Type next to keep it or enter a new total.",
+                        format_ada(amount)
+                    ),
+                };
                 format!(
-                    "{asset}. Quantity {quantity}.{previous} Enter the total in ADA for all {quantity} units, for example 2.5. Type back to edit the quantity."
+                    "{asset}. Quantity {quantity}. {instruction} Type back to edit the quantity."
                 )
             }
             OfferStep::Review {
