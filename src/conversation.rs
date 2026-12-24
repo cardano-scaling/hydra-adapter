@@ -235,7 +235,7 @@ fn main_menu(verified: bool) -> Menu<MenuDecision> {
 fn asset_menu(inventory: &OfferInventory) -> Menu<AssetAction<'_>> {
     let entries = inventory.assets().iter().map(|(asset_id, quantity)| {
         let hex_policy = hex::encode(asset_id.policy());
-        let asset_name = hex::encode(asset_id.name());
+        let asset_name = asset_id.display_name();
         MenuEntry {
             availability: Availability::Available(AssetAction::Select(asset_id, *quantity)),
             description: format!("{hex_policy} Name: {asset_name} quantity: {quantity}"),
@@ -378,7 +378,10 @@ mod tests {
         );
         assert_eq!(
             choices[0].1.description,
-            format!("{} Name:  quantity: 18446744073709551616", "11".repeat(28))
+            format!(
+                "{} Name: (empty) quantity: 18446744073709551616",
+                "11".repeat(28)
+            )
         );
         assert_eq!(
             choices[1].1.description,
@@ -399,6 +402,29 @@ mod tests {
             inventory.assets(),
             &[(unnamed, u128::from(u64::MAX) + 1), (binary_name, 7)]
         );
+    }
+
+    #[test]
+    fn review_adds_hex_only_to_readable_asset_names() {
+        for (name, expected) in [
+            (b"HYDRA".as_slice(), "\"HYDRA\" (hex 4859445241)"),
+            (&[0, 255], "00ff"),
+            (&[], "(empty)"),
+        ] {
+            let offer = OfferDraft {
+                asset_id: AssetId::new(&[1; 28], name).unwrap(),
+                available: 1,
+                step: OfferStep::Review {
+                    quantity: NonZeroU128::MIN,
+                    requested_lovelace: 5_000_000,
+                },
+            };
+            let prompt = MenuView::draft(&offer, "ab".repeat(28).try_into().unwrap()).prompt;
+            assert!(
+                prompt.contains(&format!("name {expected}. Quantity")),
+                "{prompt}"
+            );
+        }
     }
 
     #[test]

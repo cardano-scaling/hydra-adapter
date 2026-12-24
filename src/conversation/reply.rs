@@ -63,8 +63,7 @@ impl MenuView {
 
     pub(super) fn draft(offer: &OfferDraft, head_id: HeadId) -> Self {
         let policy = hex::encode(offer.asset_id.policy());
-        let name = hex::encode(offer.asset_id.name());
-        let name = if name.is_empty() { "(empty)" } else { &name };
+        let name = offer.asset_id.display_name();
         let asset = format!("Policy {policy}, name {name}");
         let prompt = match offer.step {
             OfferStep::EnterQuantity { quantity } => {
@@ -92,8 +91,14 @@ impl MenuView {
                 requested_lovelace,
             } => {
                 let total = format_ada(requested_lovelace);
+                let name_hex = hex::encode(offer.asset_id.name());
+                let name_in_hex = if name_hex.is_empty() || name_hex == name {
+                    String::new()
+                } else {
+                    format!(" (hex {name_hex})")
+                };
                 format!(
-                    "Review draft for Head {head_id}. {asset}. Quantity {quantity}. Total requested {total} ADA. Nothing has been published. Type back to edit the total."
+                    "Review draft for Head {head_id}. {asset}{name_in_hex}. Quantity {quantity}. Total requested {total} ADA. Nothing has been published. Type back to edit the total."
                 )
             }
         };

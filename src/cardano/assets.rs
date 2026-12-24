@@ -33,11 +33,43 @@ impl AssetId {
     pub(crate) fn name(&self) -> &[u8] {
         &self.name
     }
+
+    pub(crate) fn display_name(&self) -> String {
+        if self.name.is_empty() {
+            "(empty)".into()
+        } else {
+            match std::str::from_utf8(self.name()) {
+                Ok(s) if !s.contains(char::is_control) => format!("{s:?}"),
+                _ => hex::encode(&self.name),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_name_preserves_text_and_falls_back_to_hex_for_controls_and_binary() {
+        for (bytes, expected) in [
+            (b"HYDRA".as_slice(), "\"HYDRA\""),
+            ("Žeton".as_bytes(), "\"Žeton\""),
+            (b"", "(empty)"),
+            (b"(empty)", "\"(empty)\""),
+            (b"A\nB", "410a42"),
+            (b"\xff", "ff"),
+            (b"ff", "\"ff\""),
+            ("A\u{202e}B".as_bytes(), "\"A\\u{202e}B\""),
+            ("A\u{2028}B".as_bytes(), "\"A\\u{2028}B\""),
+            ("A\u{200b}B".as_bytes(), "\"A\\u{200b}B\""),
+        ] {
+            let asset = AssetId::new(&[1; 28], bytes).unwrap();
+            assert_eq!(asset.display_name(), expected);
+            assert_eq!(asset.name(), bytes);
+        }
+    }
+
     #[test]
     fn identity_validates_lengths_and_preserves_binary_names() {
         let asset = AssetId::new(&[1; 28], &[0, 255]).unwrap();

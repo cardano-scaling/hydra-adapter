@@ -1083,6 +1083,47 @@ async fn create_offer_shows_only_owned_assets_and_back_restores_the_main_menu() 
 }
 
 #[tokio::test]
+async fn readable_asset_names_appear_in_offer_menus_and_drafts_but_funds_keep_hex() {
+    let (mock, _upstream, app) = setup(HttpOptions::default()).await;
+    let (mut message, address) = verified_funds_request(&app).await;
+    let policy = "cc".repeat(28);
+    *mock.utxo.lock().unwrap() = Reply::json(json!({
+        format!("{}#0", "aa".repeat(32)): {
+            "address":address, "value":{"lovelace":5000000,policy.clone():{"4859445241":1000}}
+        }
+    }));
+    let (_, reply) = send(&app, &message).await;
+    let funds = &reply["message"]["parts"][0]["data"]["funds"];
+    assert_eq!(
+        funds["l2"]["utxos"][0]["assets"][0]["assetName"],
+        "4859445241"
+    );
+
+    for input in ["8", "1", "1", "next", "5"] {
+        message["message"]["parts"][0]["data"]["input"] = json!(input);
+        let (status, reply) = send(&app, &message).await;
+        assert_eq!(status, 200, "{reply}");
+        let data = &reply["message"]["parts"][0]["data"];
+        assert!(data.get("error").is_none(), "{data}");
+        let text = match input {
+            "8" => &data["options"][0]["label"],
+            _ => &data["prompt"],
+        };
+        let text = text.as_str().unwrap();
+        assert!(
+            text.contains("\"HYDRA\"") && text.contains(&policy),
+            "{text}"
+        );
+        if input == "5" {
+            assert!(text.contains("4859445241"), "{text}");
+            assert!(text.contains("Total requested 5 ADA"), "{text}");
+        } else {
+            assert!(!text.contains("4859445241"), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn offer_review_is_editable_private_and_uses_the_original_inventory() {
     let (mock, _upstream, app) = setup(HttpOptions::default()).await;
     let (message, address) = verified_funds_request(&app).await;
