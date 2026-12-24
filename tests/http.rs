@@ -5,6 +5,7 @@ use axum::{
     response::Response,
 };
 use hydra_adapter::{HeadId, HttpOptions, HydraClient, HydraConfig, UtxoFilter};
+use pallas_addresses::Address;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -286,6 +287,7 @@ async fn utxos_preserve_exact_values_and_filter_without_hiding_invalid_outputs()
     let mut source = utxos();
     let keys: Vec<_> = source.as_object().unwrap().keys().cloned().collect();
     let address = source[&keys[0]]["address"].as_str().unwrap().to_owned();
+    let owner = address.parse::<Address>().unwrap();
     let policy = "ab".repeat(28);
     source[&keys[0]]["value"]["lovelace"] = json!(u64::MAX);
     source[&keys[0]]["datum"] =
@@ -328,7 +330,7 @@ async fn utxos_preserve_exact_values_and_filter_without_hiding_invalid_outputs()
     );
     for name in ["", "FF00"] {
         let asset = format!("{}.{name}", policy.to_uppercase());
-        for addr in [None, Some(address.as_str())] {
+        for addr in [None, Some(&owner)] {
             let filter = UtxoFilter::new(addr, Some(&asset)).unwrap();
             let output = client.utxos(&filter).await.unwrap();
             assert_eq!(output.utxos.len(), 1);
@@ -338,7 +340,7 @@ async fn utxos_preserve_exact_values_and_filter_without_hiding_invalid_outputs()
     let other = UtxoFilter::new(None, Some(&format!("{}.01", "cd".repeat(28)))).unwrap();
     assert!(client.utxos(&other).await.unwrap().utxos.is_empty());
     let address_only = client
-        .utxos(&UtxoFilter::new(Some(&address), None).unwrap())
+        .utxos(&UtxoFilter::new(Some(&owner), None).unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -350,12 +352,9 @@ async fn utxos_preserve_exact_values_and_filter_without_hiding_invalid_outputs()
             .filter(|o| o["address"] == address)
             .count()
     );
-    for (address, asset) in [
-        (Some("bad"), None),
-        (None, Some("bad")),
-        (None, Some("aa.ff")),
-    ] {
-        assert!(UtxoFilter::new(address, asset).is_err());
+    assert!("bad".parse::<Address>().is_err());
+    for asset in ["bad", "aa.ff"] {
+        assert!(UtxoFilter::new(None, Some(asset)).is_err());
     }
     source[&keys[1]]["address"] = json!("invalid");
     mock.set("/snapshot/utxo", Reply::json(source));

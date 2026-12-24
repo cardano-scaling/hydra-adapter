@@ -4,7 +4,7 @@ pub(crate) mod reply;
 
 use crate::{
     cardano::AssetId,
-    offer::{OfferInventory, parse_ada, parse_quantity},
+    offer::{Offer, OfferInventory, parse_ada, parse_quantity},
 };
 use menu::{Availability, Menu, MenuEntry};
 use pallas_primitives::Coin;
@@ -33,7 +33,6 @@ pub(crate) struct OfferDraft {
     step: OfferStep,
 }
 
-#[derive(Clone, Copy)]
 enum OfferStep {
     EnterQuantity {
         quantity: Option<NonZeroU128>,
@@ -42,14 +41,11 @@ enum OfferStep {
         quantity: NonZeroU128,
         requested_lovelace: Option<Coin>,
     },
-    Review {
-        quantity: NonZeroU128,
-        requested_lovelace: Coin,
-    },
+    Review(Offer),
 }
 
 impl OfferDraft {
-    fn edit(&mut self, input: &str) -> Result<(), MenuError> {
+    fn edit(&mut self, input: &str, inventory: &OfferInventory) -> Result<(), MenuError> {
         use OfferStep::*;
         self.step = match self.step {
             EnterQuantity { quantity } if input.eq_ignore_ascii_case("next") => EnterAdaPrice {
@@ -66,15 +62,21 @@ impl OfferDraft {
             EnterAdaPrice {
                 quantity,
                 requested_lovelace,
-            } if input.eq_ignore_ascii_case("next") => Review {
-                quantity,
-                requested_lovelace: requested_lovelace.ok_or(MenuError::InvalidAdaPrice)?,
-            },
-            EnterAdaPrice { quantity, .. } => Review {
-                quantity,
-                requested_lovelace: parse_ada(input).ok_or(MenuError::InvalidAdaPrice)?,
-            },
-            Review { .. } => return Err(MenuError::ReviewOnly),
+            } => {
+                let requested_lovelace = if input.eq_ignore_ascii_case("next") {
+                    requested_lovelace
+                } else {
+                    parse_ada(input)
+                }
+                .ok_or(MenuError::InvalidAdaPrice)?;
+
+                let offer = inventory
+                    .prepare_offer(self.asset_id.clone(), quantity, requested_lovelace)
+                    .ok_or(MenuError::InvalidQuantity)?;
+
+                Review(offer)
+            }
+            Review(_) => return Err(MenuError::ReviewOnly),
         };
         Ok(())
     }
@@ -85,7 +87,7 @@ pub(crate) enum ConversationState {
     LoadingInventory,
     CreatingOffer {
         inventory: Box<OfferInventory>,
-        draft: Option<OfferDraft>,
+        draft: Option<Box<OfferDraft>>,
     },
 }
 
@@ -128,11 +130,11 @@ impl ConversationState {
                     match menu.resolve(input) {
                         Some(AssetAction::Back) => *self = Self::MainMenu,
                         Some(AssetAction::Select(asset_id, available)) => {
-                            *draft = Some(OfferDraft {
+                            *draft = Some(Box::new(OfferDraft {
                                 asset_id: asset_id.clone(),
                                 available,
                                 step: OfferStep::EnterQuantity { quantity: None },
-                            });
+                            }));
                         }
                         None => return (ShowMenu, menu.invalid_selection()),
                     }
@@ -146,19 +148,16 @@ impl ConversationState {
                                 quantity: Some(quantity),
                             }
                         }
-                        Review {
-                            quantity,
-                            requested_lovelace,
-                        } => {
+                        Review(ref reviewed) => {
                             offer.step = EnterAdaPrice {
-                                quantity,
-                                requested_lovelace: Some(requested_lovelace),
+                                quantity: reviewed.quantity(),
+                                requested_lovelace: Some(reviewed.requested_lovelace()),
                             }
                         }
                     }
                 }
                 Some(offer) => {
-                    if let Err(error) = offer.edit(input) {
+                    if let Err(error) = offer.edit(input, inventory) {
                         return (ShowMenu, self.menu(verified).with_error(error));
                     }
                 }
@@ -176,9 +175,8 @@ impl ConversationState {
                 draft: None,
             } => asset_menu(inventory).into(),
             Self::CreatingOffer {
-                inventory,
-                draft: Some(offer),
-            } => MenuView::draft(offer, inventory.head_id()),
+                draft: Some(offer), ..
+            } => MenuView::draft(offer),
         }
     }
 
@@ -258,12 +256,15 @@ fn asset_menu(inventory: &OfferInventory) -> Menu<AssetAction<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Network, identity::VerifiedParticipant, workflow::ParticipantId};
+    use crate::{
+        cardano::address::ParticipantAddress, config::Network, identity::VerifiedParticipant,
+        workflow::ParticipantId,
+    };
 
     fn verified() -> VerifiedParticipant {
         VerifiedParticipant {
             participant_id: ParticipantId::new(),
-            address: "verified address".into(),
+            address: ParticipantAddress::for_test(),
             network: Network::Preview,
         }
     }
@@ -418,17 +419,23 @@ mod tests {
             (&[0, 255], "00ff"),
             (&[], "(empty)"),
         ] {
-            let offer = OfferDraft {
-                asset_id: AssetId::new(&[1; 28], name).unwrap(),
-                available: 1,
-                step: OfferStep::Review {
-                    quantity: NonZeroU128::MIN,
-                    requested_lovelace: 5_000_000,
-                },
-            };
-            let prompt = MenuView::draft(&offer, "ab".repeat(28).try_into().unwrap()).prompt;
+            let asset = AssetId::new(&[1; 28], name).unwrap();
+            let mut balances = crate::assets::AssetBalances::default();
+            balances.add(asset, 1).unwrap();
+            let inventory =
+                OfferInventory::new(verified(), "ab".repeat(28).try_into().unwrap(), balances);
+            let mut state = ConversationState::choose_asset(inventory);
+            for input in ["1", "1", "next", "5"] {
+                let (_, menu) = state.handle(Some(input), true);
+                assert_eq!(menu.error, None, "input {input}");
+            }
+            let prompt = state.menu(true).prompt;
             assert!(
                 prompt.contains(&format!("name {expected}. Quantity")),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains("Quantity 1. Total requested 5 ADA."),
                 "{prompt}"
             );
         }

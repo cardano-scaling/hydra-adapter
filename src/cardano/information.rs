@@ -13,20 +13,13 @@ pub struct UtxoFilter {
     asset: Option<AssetId>,
 }
 impl UtxoFilter {
-    pub fn new(address: Option<&str>, asset: Option<&str>) -> Result<Self, QueryError> {
-        let address = address
-            .map(|text| {
-                let address: Address = text
-                    .parse()
-                    .map_err(|_| QueryError::InvalidQuery("invalid output address".into()))?;
-                if matches!(address, Address::Stake(_)) {
-                    return Err(QueryError::InvalidQuery(
-                        "reward addresses cannot hold outputs".into(),
-                    ));
-                }
-                Ok(address.to_vec())
-            })
-            .transpose()?;
+    pub fn new(address: Option<&Address>, asset: Option<&str>) -> Result<Self, QueryError> {
+        if matches!(address, Some(Address::Stake(_))) {
+            return Err(QueryError::InvalidQuery(
+                "reward addresses cannot hold outputs".into(),
+            ));
+        }
+        let address = address.map(Address::to_vec);
         let asset = asset
             .map(|text| {
                 let (policy, name) = text.split_once('.').ok_or_else(|| {
@@ -294,6 +287,30 @@ mod tests {
     const OWNER: &str = "addr_test1qzmhcdm7kem22gfvpfarhkl3wlyvs7yhdq7540n7rmt740g04uj2h7takplez6v84djvjdxrj5ujq9lmz2pl5layp2jsgll8na";
     const OTHER: &str = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
 
+    fn owner_filter(asset: Option<&str>) -> UtxoFilter {
+        let owner = OWNER.parse().unwrap();
+        UtxoFilter::new(Some(&owner), asset).unwrap()
+    }
+
+    #[test]
+    fn filters_script_outputs_and_rejects_reward_addresses() {
+        let script = Address::from_bytes(&[0x70; 29]).unwrap();
+        let filter = UtxoFilter::new(Some(&script), None).unwrap();
+        let response = serde_json::json!({
+            format!("{}#0", "aa".repeat(32)): {"address": script.to_bech32().unwrap(), "value": {"lovelace": 1}},
+            format!("{}#1", "aa".repeat(32)): {"address": OWNER, "value": {"lovelace": 2}},
+        });
+        let outputs = UtxoInformation::decode(response, &filter).unwrap().utxos;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].address, script.to_bech32().unwrap());
+
+        let reward = Address::from_bytes(&[0xe0; 29]).unwrap();
+        assert!(matches!(
+            UtxoFilter::new(Some(&reward), None),
+            Err(QueryError::InvalidQuery(_))
+        ));
+    }
+
     #[test]
     fn utxo_balances_sum_matching_outputs_by_exact_asset_identity() {
         let first_policy = "11".repeat(28);
@@ -316,7 +333,7 @@ mod tests {
                 "value": {"lovelace": 1, &first_policy: {"00ff": 999}}
             }
         });
-        let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
+        let filter = owner_filter(None);
         let entries = utxo_asset_balances(response.clone(), &filter)
             .unwrap()
             .into_entries()
@@ -335,7 +352,7 @@ mod tests {
         );
 
         // An asset filter selects whole outputs, like the existing UTxO query.
-        let filter = UtxoFilter::new(Some(OWNER), Some(&format!("{second_policy}.00ff"))).unwrap();
+        let filter = owner_filter(Some(&format!("{second_policy}.00ff")));
         let entries = utxo_asset_balances(response, &filter)
             .unwrap()
             .into_entries()
@@ -348,7 +365,7 @@ mod tests {
 
     #[test]
     fn utxo_balances_are_empty_for_no_matching_native_assets() {
-        let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
+        let filter = owner_filter(None);
         for response in [
             serde_json::json!({}),
             serde_json::json!({
@@ -374,7 +391,7 @@ mod tests {
 
     #[test]
     fn utxo_balances_reject_malformed_outputs_even_outside_the_filter() {
-        let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
+        let filter = owner_filter(None);
         for quantity in [
             serde_json::json!(-1),
             serde_json::json!(0),
@@ -403,7 +420,7 @@ mod tests {
             format!("{}#0", "aa".repeat(32)): output.clone(),
             format!("{}#0", "AA".repeat(32)): output,
         });
-        let filter = UtxoFilter::new(Some(OWNER), None).unwrap();
+        let filter = owner_filter(None);
 
         assert!(matches!(
             utxo_asset_balances(response, &filter),
@@ -552,17 +569,13 @@ mod tests {
 
     #[test]
     fn ledger_balance_query_filters_addresses_and_keeps_exact_large_totals() {
-        let owner = "addr_test1qzmhcdm7kem22gfvpfarhkl3wlyvs7yhdq7540n7rmt740g04uj2h7takplez6v84djvjdxrj5ujq9lmz2pl5layp2jsgll8na";
-        let other = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
         let policy = "11".repeat(28);
         let response = serde_json::json!({
-            format!("{}#0", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"":u64::MAX}}},
-            format!("{}#1", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"":1}}},
-            format!("{}#2", "aa".repeat(32)): {"address":other, "value":{"lovelace":1, &policy:{"":7}}},
+            format!("{}#0", "aa".repeat(32)): {"address":OWNER, "value":{"lovelace":1, &policy:{"":u64::MAX}}},
+            format!("{}#1", "aa".repeat(32)): {"address":OWNER, "value":{"lovelace":1, &policy:{"":1}}},
+            format!("{}#2", "aa".repeat(32)): {"address":OTHER, "value":{"lovelace":1, &policy:{"":7}}},
         });
-        let holdings =
-            UtxoInformation::decode(response, &UtxoFilter::new(Some(owner), None).unwrap())
-                .unwrap();
+        let holdings = UtxoInformation::decode(response, &owner_filter(None)).unwrap();
         let balances = holdings.asset_balances().unwrap();
         assert_eq!(
             serde_json::to_value(balances).unwrap(),
@@ -574,8 +587,6 @@ mod tests {
 
     #[test]
     fn ledger_balance_query_rejects_malformed_outputs_before_filtering() {
-        let owner = "addr_test1qzmhcdm7kem22gfvpfarhkl3wlyvs7yhdq7540n7rmt740g04uj2h7takplez6v84djvjdxrj5ujq9lmz2pl5layp2jsgll8na";
-        let other = "addr_test1yrg0h9r48kll4c97rnvsrnxva5jewvvjy25t0rsfana27l4k5tl0asswrudpvy903ywnuhd2k527q2h3d4n8wr7k4k9s9k0l23";
         let policy = "11".repeat(28);
         for quantity in [
             serde_json::json!(-1),
@@ -583,11 +594,11 @@ mod tests {
             serde_json::json!("invalid"),
         ] {
             let response = serde_json::json!({
-                format!("{}#0", "aa".repeat(32)): {"address":owner, "value":{"lovelace":1, &policy:{"01":1}}},
-                format!("{}#1", "aa".repeat(32)): {"address":other, "value":{"lovelace":1, &policy:{"01":quantity}}},
+                format!("{}#0", "aa".repeat(32)): {"address":OWNER, "value":{"lovelace":1, &policy:{"01":1}}},
+                format!("{}#1", "aa".repeat(32)): {"address":OTHER, "value":{"lovelace":1, &policy:{"01":quantity}}},
             });
             assert!(matches!(
-                UtxoInformation::decode(response, &UtxoFilter::new(Some(owner), None).unwrap()),
+                UtxoInformation::decode(response, &owner_filter(None)),
                 Err(QueryError::InvalidResponse(_))
             ));
         }

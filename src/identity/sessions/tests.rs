@@ -517,7 +517,9 @@ fn funds_access_requires_a_verified_unexpired_session_in_the_same_context() {
         sessions
             .verified_participant("buyer", &token)
             .unwrap()
-            .address,
+            .address
+            .to_bech32()
+            .unwrap(),
         address(&key)
     );
     assert!(sessions.verified_participant("seller", &token).is_err());

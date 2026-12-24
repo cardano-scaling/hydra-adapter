@@ -27,7 +27,7 @@ mod tests;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VerifiedParticipant {
     pub participant_id: ParticipantId,
-    pub address: String,
+    pub address: ParticipantAddress,
     pub network: Network,
 }
 
@@ -130,9 +130,7 @@ impl Session {
         };
         Ok(VerifiedParticipant {
             participant_id: self.participant_id,
-            address: address
-                .to_bech32()
-                .map_err(|_| IdentityError::Unavailable)?,
+            address: address.clone(),
             network,
         })
     }

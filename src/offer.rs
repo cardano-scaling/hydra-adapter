@@ -1,6 +1,6 @@
 use crate::{
     HeadId,
-    cardano::{AssetBalances, AssetId},
+    cardano::{AssetBalances, AssetId, address::ParticipantAddress},
     identity::VerifiedParticipant,
 };
 use pallas_primitives::Coin;
@@ -42,6 +42,37 @@ pub(crate) fn parse_quantity(available: u128, input: &str) -> Option<NonZeroU128
     (quantity.get() <= available).then_some(quantity)
 }
 
+#[derive(Debug)]
+pub(crate) struct Offer {
+    head_id: HeadId,
+    seller: ParticipantAddress,
+    asset_id: AssetId,
+    quantity: NonZeroU128,
+    requested_lovelace: Coin,
+}
+
+impl Offer {
+    pub(crate) fn quantity(&self) -> NonZeroU128 {
+        self.quantity
+    }
+
+    pub(crate) fn requested_lovelace(&self) -> Coin {
+        self.requested_lovelace
+    }
+
+    pub(crate) fn asset_id(&self) -> &AssetId {
+        &self.asset_id
+    }
+
+    pub(crate) fn seller(&self) -> &ParticipantAddress {
+        &self.seller
+    }
+
+    pub(crate) fn head_id(&self) -> HeadId {
+        self.head_id
+    }
+}
+
 pub(crate) struct OfferInventory {
     owner: VerifiedParticipant,
     head_id: HeadId,
@@ -66,12 +97,27 @@ impl OfferInventory {
         &self.assets
     }
 
-    pub(crate) fn head_id(&self) -> HeadId {
-        self.head_id
-    }
-
     pub(crate) fn owner(&self) -> &VerifiedParticipant {
         &self.owner
+    }
+
+    pub(crate) fn prepare_offer(
+        &self,
+        asset_id: AssetId,
+        quantity: NonZeroU128,
+        requested_lovelace: Coin,
+    ) -> Option<Offer> {
+        let available = self.assets.iter().find(|(id, _)| *id == asset_id)?.1;
+        if quantity.get() > available || requested_lovelace == 0 {
+            return None;
+        }
+        Some(Offer {
+            head_id: self.head_id,
+            seller: self.owner.address.clone(),
+            asset_id,
+            quantity,
+            requested_lovelace,
+        })
     }
 }
 
@@ -123,16 +169,72 @@ mod tests {
     fn inventory_retains_its_verified_owner_and_head() {
         let participant_id = ParticipantId::new();
         let head_id = "ab".repeat(28).try_into().unwrap();
+        let address = ParticipantAddress::for_test();
         let owner = VerifiedParticipant {
             participant_id,
-            address: "verified address".into(),
+            address: address.clone(),
             network: Network::Preview,
         };
         let inventory = OfferInventory::new(owner, head_id, AssetBalances::default());
 
         assert_eq!(inventory.owner.participant_id, participant_id);
-        assert_eq!(inventory.owner.address, "verified address");
+        assert_eq!(inventory.owner.address, address);
         assert_eq!(inventory.owner.network, Network::Preview);
         assert_eq!(inventory.head_id, head_id);
+    }
+
+    fn hydra_inventory() -> (OfferInventory, AssetId) {
+        let owner = VerifiedParticipant {
+            participant_id: ParticipantId::new(),
+            address: ParticipantAddress::for_test(),
+            network: Network::Preview,
+        };
+        let head_id = "ab".repeat(28).try_into().unwrap();
+        let asset = AssetId::new(&[1; 28], b"HYDRA").unwrap();
+        let mut balances = AssetBalances::default();
+        balances.add(asset.clone(), 1_000).unwrap();
+        (OfferInventory::new(owner, head_id, balances), asset)
+    }
+
+    #[test]
+    fn prepare_offer_preserves_the_selected_batch_and_total() {
+        let (inventory, asset) = hydra_inventory();
+        let quantity = NonZeroU128::new(10).unwrap();
+        let offer = inventory
+            .prepare_offer(asset.clone(), quantity, 5_000_000)
+            .unwrap();
+
+        assert_eq!(offer.head_id(), inventory.head_id);
+        assert_eq!(offer.seller(), &inventory.owner().address);
+        assert_eq!(offer.asset_id(), &asset);
+        assert_eq!(offer.quantity(), quantity);
+        assert_eq!(offer.requested_lovelace(), 5_000_000);
+        assert_eq!(inventory.assets(), &[(asset, 1_000)]);
+    }
+
+    #[test]
+    fn prepare_offer_checks_the_exact_asset_and_available_balance() {
+        let (inventory, asset) = hydra_inventory();
+        let other = AssetId::new(&[2; 28], b"HYDRA").unwrap();
+        let all = NonZeroU128::new(1_000).unwrap();
+        let too_many = NonZeroU128::new(1_001).unwrap();
+
+        assert!(inventory.prepare_offer(other, all, 1).is_none());
+        assert!(
+            inventory
+                .prepare_offer(asset.clone(), too_many, 1)
+                .is_none()
+        );
+        assert!(inventory.prepare_offer(asset, all, 1).is_some());
+    }
+
+    #[test]
+    fn prepare_offer_rejects_a_zero_total() {
+        let (inventory, asset) = hydra_inventory();
+        assert!(
+            inventory
+                .prepare_offer(asset, NonZeroU128::MIN, 0)
+                .is_none()
+        );
     }
 }

@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     HeadId, HeadInformation, OutputInformation, QueryError,
+    cardano::address::ParticipantAddress,
     identity::{IdentityView, VerificationLink},
     offer::format_ada,
     workflow::TradeId,
@@ -61,9 +62,13 @@ impl MenuView {
         Self::prompt("Loading your assets...".into())
     }
 
-    pub(super) fn draft(offer: &OfferDraft, head_id: HeadId) -> Self {
-        let policy = hex::encode(offer.asset_id.policy());
-        let name = offer.asset_id.display_name();
+    pub(super) fn draft(offer: &OfferDraft) -> Self {
+        let asset_id = match &offer.step {
+            OfferStep::Review(reviewed) => reviewed.asset_id(),
+            _ => &offer.asset_id,
+        };
+        let policy = hex::encode(asset_id.policy());
+        let name = asset_id.display_name();
         let asset = format!("Policy {policy}, name {name}");
         let prompt = match offer.step {
             OfferStep::EnterQuantity { quantity } => {
@@ -93,12 +98,11 @@ impl MenuView {
                     "{asset}. Quantity {quantity}. {instruction} Type back to edit the quantity."
                 )
             }
-            OfferStep::Review {
-                quantity,
-                requested_lovelace,
-            } => {
-                let total = format_ada(requested_lovelace);
-                let name_hex = hex::encode(offer.asset_id.name());
+            OfferStep::Review(ref reviewed) => {
+                let total = format_ada(reviewed.requested_lovelace());
+                let quantity = reviewed.quantity();
+                let head_id = reviewed.head_id();
+                let name_hex = hex::encode(asset_id.name());
                 let name_in_hex = if name_hex.is_empty() || name_hex == name {
                     String::new()
                 } else {
@@ -166,7 +170,7 @@ impl<Action> From<Menu<Action>> for MenuView {
 pub(crate) enum MenuContent {
     Head(QueryStatus<HeadInformation>),
     Funds {
-        address: String,
+        address: ParticipantAddress,
         l1: L1Status,
         l2: QueryStatus<L2Funds>,
     },
@@ -185,7 +189,7 @@ impl MenuContent {
         }
     }
 
-    pub(crate) fn funds(address: String, result: Result<L2Funds, QueryError>) -> Self {
+    pub(crate) fn funds(address: ParticipantAddress, result: Result<L2Funds, QueryError>) -> Self {
         Self::Funds {
             address,
             l1: L1Status::NotConfigured("L1 query is not configured"),

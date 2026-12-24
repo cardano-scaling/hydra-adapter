@@ -54,6 +54,16 @@ impl Error for ParticipantAddressError {
     }
 }
 
+impl serde::Serialize for ParticipantAddress {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let address = self.to_bech32().map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&address)
+    }
+}
+
 impl ParticipantAddress {
     pub(crate) fn payment_key_hash(&self) -> &Hash<28> {
         self.address.payment().as_hash()
@@ -62,9 +72,15 @@ impl ParticipantAddress {
     pub(crate) fn bytes(&self) -> Vec<u8> {
         self.address.to_vec()
     }
+
     pub(crate) fn to_bech32(&self) -> Result<String, pallas_addresses::Error> {
         self.address.to_bech32()
     }
+
+    pub(crate) fn to_address(&self) -> Address {
+        Address::Shelley(self.address.clone())
+    }
+
     pub(crate) fn matches_network(&self, network: super::Network) -> bool {
         let expected = if matches!(network, super::Network::Mainnet) {
             1
@@ -84,6 +100,17 @@ mod tests {
     };
     use pallas_crypto::hash::Hash;
     use std::error::Error;
+
+    impl ParticipantAddress {
+        pub(crate) fn for_test() -> Self {
+            let address = ShelleyAddress::new(
+                Network::Testnet,
+                ShelleyPaymentPart::Key([1; 28].into()),
+                ShelleyDelegationPart::Null,
+            );
+            Self { address }
+        }
+    }
 
     #[test]
     fn standard_error_interface_preserves_the_parse_failure() {
@@ -120,6 +147,7 @@ mod tests {
 
                 assert_eq!(participant.payment_key_hash(), &Hash::from([1; 28]));
                 assert_eq!(participant.address, address);
+                assert_eq!(serde_json::to_value(&participant).unwrap(), text);
             }
         }
     }

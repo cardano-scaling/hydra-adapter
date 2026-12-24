@@ -1,6 +1,7 @@
 //! Application orchestration. Decisions are typed; transport rendering lives elsewhere.
 use crate::{
     HeadInformation, HeadStateKind, HydraClient, QueryError, UtxoFilter,
+    cardano::address::ParticipantAddress,
     conversation::{
         MenuDecision,
         reply::{L2Funds, MenuContent, MenuReply},
@@ -99,9 +100,9 @@ impl Application {
         Ok(reply)
     }
 
-    async fn funds(&self, address: &str) -> Result<L2Funds, QueryError> {
+    async fn funds(&self, address: &ParticipantAddress) -> Result<L2Funds, QueryError> {
         let head = self.open_head().await?;
-        let filter = UtxoFilter::new(Some(address), None)?;
+        let filter = UtxoFilter::new(Some(&address.to_address()), None)?;
         let outputs = self.client.utxos(&filter).await?;
         Ok(L2Funds {
             head_id: head.head_id,
@@ -125,7 +126,7 @@ impl Application {
         let head_id = head.head_id.ok_or_else(|| {
             QueryError::InvalidResponse("head is open but missing head_id".to_string())
         })?;
-        let filter = UtxoFilter::new(Some(&owner.address), None)?;
+        let filter = UtxoFilter::new(Some(&owner.address.to_address()), None)?;
         let balances = self.client.asset_balances(&filter).await?;
         Ok(OfferInventory::new(owner, head_id, balances))
     }
